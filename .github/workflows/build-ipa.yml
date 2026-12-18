@@ -93,7 +93,7 @@ jobs:
             || { echo "::error::上行音频链路自检没过"; }
           xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "SELFTEST"' 2>/dev/null | grep -o "SELFTEST.*" | tail -4 || true
           ALIVE=$(xcrun simctl spawn "$UDID" log show --last 1m --predicate 'eventMessage CONTAINS "XZ-ALIVE"' 2>/dev/null | grep -o "XZ-ALIVE [0-9]*" | tail -1 | awk '{print $2}')
-          echo "最新心跳 XZ-ALIVE=$ALIVE（每 2 秒一次，≥4 说明活过了 8 秒以上）"
+          echo "最新心跳 XZ-ALIVE=${ALIVE} ，每 2 秒一次，>=4 说明活过 8 秒以上"
           if [ -n "$ALIVE" ] && [ "$ALIVE" -ge 4 ]; then
             echo "✅ 启动后 15 秒仍在运行"
           else
