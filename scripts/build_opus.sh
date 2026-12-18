@@ -26,7 +26,7 @@ build_arch() {
   local sysroot="$1" archs="$2" out="$3" tag="$4"
   local bdir="/tmp/opus-build-$tag"
   rm -rf "$bdir"
-  echo "==> 编译 opus（$tag / $archs）"
+  echo "==> 编译 opus（${tag} / ${archs}）"
   cmake -S "$SRC" -B "$bdir" \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="$sysroot" \
