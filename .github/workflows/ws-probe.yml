@@ -1,0 +1,68 @@
+name: ws header probe
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ws-probe.yml'
+      - 'probe/**'
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: 探针：URLSessionWebSocketTask 到底发不发自定义请求头
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --break-system-packages websockets 2>/dev/null || python3 -m pip install --quiet websockets || true
+          cat > srv.py <<'EOF'
+          import asyncio, websockets
+          async def handler(ws):
+              hdrs = {k: v for k, v in ws.request.headers.items()}
+              print("SERVER_HEADERS", hdrs, flush=True)
+              await ws.send("server-hi")
+              try:
+                  m = await ws.recv()
+                  print("SERVER_GOT", m, flush=True)
+              except Exception as e:
+                  print("recv err", e)
+              await ws.close()
+          async def main():
+              async with websockets.serve(handler, "127.0.0.1", 8765, max_size=None):
+                  await asyncio.sleep(60)
+          asyncio.run(main())
+          EOF
+          (python3 srv.py > srv.log 2>&1 &)
+          sleep 3
+          cat > probe.swift <<'EOF'
+          import Foundation
+
+          final class D: NSObject, URLSessionWebSocketDelegate {
+              func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol p: String?) {
+                  print("SWIFT_OPEN proto=\(p ?? "nil")")
+                  webSocketTask.send(.string("hello-from-swift")) { err in print("SWIFT_SENT", err?.localizedDescription ?? "ok") }
+              }
+              func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+                  print("SWIFT_CLOSED", closeCode.rawValue)
+              }
+          }
+
+          let d = D()
+          var req = URLRequest(url: URL(string: "ws://127.0.0.1:8765/ws")!)
+          req.setValue("1", forHTTPHeaderField: "Protocol-Version")
+          req.setValue("AA:BB:CC:DD:EE:FF", forHTTPHeaderField: "Device-Id")
+          req.setValue("cid-123", forHTTPHeaderField: "Client-Id")
+          req.setValue("Bearer tok-abc", forHTTPHeaderField: "Authorization")
+          let s = URLSession(configuration: .default, delegate: d, delegateQueue: nil)
+          let t = s.webSocketTask(with: req)
+          t.resume()
+          t.receive { r in print("SWIFT_RECV", r) }
+          RunLoop.main.run(until: Date().addingTimeInterval(10))
+          print("SWIFT_DONE")
+          EOF
+          swiftc -o probe probe.swift 2>&1 | tail -5
+          ./probe || true
+          echo "---- server log ----"
+          cat srv.log || true
