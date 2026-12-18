@@ -112,6 +112,8 @@ final class VoiceSocket {
     private let sr = 16000
     private let frameMs = 60
 
+    private var connectTag = ""
+
     func connect(wsUrl: String, token: String) {
         disconnect()
         guard let url = URL(string: wsUrl) else {
@@ -123,11 +125,34 @@ final class VoiceSocket {
         req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
 
+        connectTag = wsUrl
         session = URLSession(configuration: .default)
         task = session?.webSocketTask(with: req)
         ready = false
         task?.resume()
+        // URLSessionWebSocketTask 没有 open 回调，靠 sendPing 探活确认握手完成；
+        // 确认成功前绝不能 send，否则直接抛 "Socket未连接"。
+        detectOpen(tag: connectTag, attempt: 0)
         listen()
+    }
+
+    private func detectOpen(tag: String, attempt: Int) {
+        guard tag == connectTag, let task = task else { return }
+        task.sendPing { [weak self] err in
+            guard let self = self, tag == self.connectTag else { return }
+            if err == nil {
+                self.ready = true
+                NSLog("XZ-WS OPEN %@", tag)
+                self.delegate?.socketDidOpen()
+            } else if attempt < 40 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) {
+                    self.detectOpen(tag: tag, attempt: attempt + 1)
+                }
+            } else {
+                NSLog("XZ-WS FAIL ping %@ %@", tag, err.localizedDescription)
+                self.delegate?.socketDidFail("连接超时（\(err.localizedDescription)）")
+            }
+        }
     }
 
     func disconnect() {
@@ -153,12 +178,14 @@ final class VoiceSocket {
                 }
                 self.listen()
             case .failure(let err):
+                NSLog("XZ-WS RECVFAIL %@", err.localizedDescription)
                 self.delegate?.socketDidFail(err.localizedDescription)
             }
         }
     }
 
     private func handleText(_ text: String) {
+        NSLog("XZ-WS FRAME %@", String(text.prefix(160)))
         guard let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         if let sid = json["session_id"] as? String, !sid.isEmpty { sessionId = sid }
@@ -190,14 +217,14 @@ final class VoiceSocket {
     }
 
     func sendAudio(_ data: Data) {
-        guard let task = task else { return }
+        guard ready, let task = task else { return }
         task.send(.data(data)) { [weak self] err in
             if let err = err { self?.delegate?.socketDidFail(err.localizedDescription) }
         }
     }
 
     private func sendJSON(_ json: [String: Any]) {
-        guard let task = task,
+        guard ready, let task = task,
               let data = try? JSONSerialization.data(withJSONObject: json),
               let text = String(data: data, encoding: .utf8) else { return }
         task.send(.string(text)) { [weak self] err in

@@ -27,6 +27,8 @@ final class AppModel: ObservableObject {
     @Published var status: ConnStatus = .idle
     @Published var speaking = false
     @Published var listening = false
+    /// 未绑定设备的 6 位验证码，非空时主页显示绑定面板
+    @Published var pendingCode = ""
     @Published var mood = "calm"
     @Published var caption = "请稍等…"
     @Published var lamp: Lamp = .gray
@@ -39,6 +41,7 @@ final class AppModel: ObservableObject {
 
     private var sessionToken = ""
     private var otaServer = ""
+    private var activationChallenge = ""
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
     private var keepalive: Timer?
@@ -61,11 +64,14 @@ final class AppModel: ObservableObject {
         lamp = .orange
         OtaService.shared.probe(server: otaServer) { [weak self] res in
             guard let self = self else { return }
-            if let ws = res.wsUrl, !ws.isEmpty {
+            NSLog("XZ-OTA ws=%@ act=%@ err=%@", res.wsUrl ?? "-", res.activationCode ?? "-", res.error ?? "-")
+            if let code = res.activationCode, !code.isEmpty {
+                // 未绑定设备：服务端只回验证码，直接连 websocket 会被立刻关闭。
+                self.activationChallenge = res.challenge ?? ""
+                self.pendingActivation(code: code, challenge: res.challenge ?? "")
+            } else if let ws = res.wsUrl, !ws.isEmpty {
                 self.sessionToken = res.token
                 self.socket.connect(wsUrl: ws, token: res.token)
-            } else if let code = res.activationCode {
-                self.pendingActivation(code: code, challenge: res.challenge ?? "")
             } else {
                 self.status = .idle
                 self.lamp = .gray
@@ -79,7 +85,8 @@ final class AppModel: ObservableObject {
         status = .reconnecting
         lamp = .orange
         // 轮询由调用面板触发；此处仅记录验证码，等待用户在控制台绑定后点「我已绑定」重试。
-        error = "等待绑定：\(code)"
+        pendingCode = code
+        error = ""
     }
 
     /// 设置页里显示的一句话状态（不暴露内部枚举名）
@@ -94,9 +101,11 @@ final class AppModel: ObservableObject {
     }
 
     func retryActivate() {
-        OtaService.shared.activate(base: otaServer, challenge: "") { [weak self] ok, _ in
+        OtaService.shared.activate(base: otaServer, challenge: activationChallenge) { [weak self] ok, code in
             guard let self = self else { return }
-            if ok { self.start(server: self.otaServer) }
+            NSLog("XZ-ACT ok=%d http=%d", ok ? 1 : 0, code)
+            if ok { self.pendingCode = ""; self.start(server: self.otaServer) }
+            else { self.error = "还没绑定成功，去 xiaozhi.me 输入验证码后再点一次" }
         }
     }
 
@@ -272,6 +281,8 @@ extension AppModel: VoiceSocketDelegate {
     func socketDidOpen() {
         DispatchQueue.main.async {
             self.status = .online
+            self.pendingCode = ""
+            self.error = ""
             self.socket.sendHello()
         }
     }

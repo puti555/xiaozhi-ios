@@ -32,7 +32,10 @@ struct MainView: View {
 
                 Spacer()
 
-                if !model.error.isEmpty {
+                if !model.pendingCode.isEmpty {
+                    bindPanel
+                        .padding(.bottom, 10)
+                } else if !model.error.isEmpty {
                     Text(model.error)
                         .font(.footnote)
                         .foregroundColor(.red.opacity(0.9))
@@ -55,6 +58,32 @@ struct MainView: View {
         .onAppear { model.start(server: "") }
         .sheet(isPresented: $showSettings) { SettingsSheet(model: model) }
         .sheet(isPresented: $showAccount) { AccountSheet(model: model) }
+    }
+
+    /// 未绑定设备时的绑定码面板：官方服务器要求先在控制台认领设备，否则会话会被立即关闭
+    private var bindPanel: some View {
+        VStack(spacing: 8) {
+            Text("先在 xiaozhi.me 认领设备，输入下面的绑定码")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.75))
+            Text(model.pendingCode)
+                .font(.system(size: 34, weight: .bold, design: .monospaced))
+                .foregroundColor(Color(red: 0.96, green: 0.80, blue: 0.45))
+                .tracking(4)
+            Button {
+                model.retryActivate()
+            } label: {
+                Text("已认领，重新连接")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color.white.opacity(0.16)))
+            }
+        }
+        .padding(18)
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color.white.opacity(0.06)))
+        .padding(.horizontal, 24)
     }
 
     private var background: some View {

@@ -80,6 +80,8 @@ jobs:
           ls -l sim-home.png || true
           echo "=== Opus 编解码自检 ==="
           xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "OPUS-SELFTEST"' 2>/dev/null | grep "OPUS-SELFTEST" | tail -3 || true
+          echo "---- 网络/音频链路日志 ----"
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-"' 2>/dev/null | grep -o "XZ-[^\"]*" | tail -12 || true
           xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "OPUS-SELFTEST"' 2>/dev/null | grep -q "OPUS-SELFTEST OK" \
             && echo "✅ Opus 编解码真跑通了" \
             || { echo "::error::Opus 编解码自检没过"; }
