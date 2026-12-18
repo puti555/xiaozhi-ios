@@ -1,0 +1,1080 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Avatar</title>
+<style>
+  @font-face{font-family:'XZKai';src:url('fonts/xz-kai.woff2') format('woff2');font-display:swap;}
+  @font-face{font-family:'XZBrush';src:url('fonts/xz-brush.woff2') format('woff2');font-display:swap;}
+  @font-face{font-family:'XZKuaiLe';src:url('fonts/xz-kuaile.woff2') format('woff2');font-display:swap;}
+  @font-face{font-family:'XZHuangYou';src:url('fonts/xz-huangyou.woff2') format('woff2');font-display:swap;}
+  @font-face{font-family:'XZXiaoWei';src:url('fonts/xz-xiaowei.woff2') format('woff2');font-display:swap;}
+  html,body{
+    margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:none;
+  }
+  #halo{
+    position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;
+    background:radial-gradient(70% 44% at 50% 24%, rgba(255,255,255,.06) 0%, rgba(255,255,255,.015) 55%, rgba(0,0,0,0) 78%);
+  }
+  #face{position:absolute;left:0;top:0;width:100%;z-index:0;}
+  #avatar{
+    position:relative;margin:0 auto;
+    width:78%;height:44%;
+    display:-webkit-flex;display:flex;
+    -webkit-align-items:center;align-items:center;
+    -webkit-justify-content:center;justify-content:center;
+    -webkit-transform-origin:50% 88%;transform-origin:50% 88%;
+    will-change:transform;
+  }
+  #avatar img{
+    position:absolute;left:0;top:0;width:100%;height:100%;
+    object-fit:contain;-webkit-object-fit:contain;
+    opacity:0;
+    pointer-events:none;
+    -webkit-transition:none;transition:none;
+  }
+  #avatar img.on{opacity:1;}
+  #avatar #imgIdle{opacity:1;}
+  #spriteClip{
+    position:absolute;left:0;top:0;display:none;overflow:hidden;pointer-events:none;z-index:1;
+  }
+  #sprite{
+    position:absolute;left:0;top:0;width:100%;height:100%;
+    background-repeat:no-repeat;background-position:0 0;background-size:100% 100%;
+    will-change:transform;-webkit-transform:translate3d(0,0,0);transform:translate3d(0,0,0);
+    -webkit-backface-visibility:hidden;backface-visibility:hidden;
+  }
+  #imgTalk{z-index:2;}
+  #imgWink{z-index:3;}
+  #imgMood{z-index:4;}
+  /* Live2D 主题画布：模型本体不入包，运行时从外部目录加载。
+     画布脱离 avatar 小框、铺满整屏，模型平移到框外也不被裁切，可整屏自由调节。 */
+  #l2dCv{
+    position:fixed;left:0;top:0;width:100vw;height:100vh;
+    display:none;z-index:10;pointer-events:none;
+  }
+  /* Cubism5 Live2D 桥接画布：与 pixi(v4) 各用独立 canvas，避免同一 WebGL context 类型争抢 */
+  #l2d5Cv{
+    position:fixed;left:0;top:0;width:100vw;height:100vh;
+    display:none;z-index:10;pointer-events:none;
+  }
+  /* Live3D (VRM) 主题画布：模型本体不入包，运行时从外部目录加载 */
+  #vrmCv{
+    position:fixed;left:0;top:0;width:100vw;height:100vh;
+    display:none;z-index:10;pointer-events:none;
+  }
+
+  /* ===== 光环主题：整屏背景 + 贴合圆环的柔和呼吸辉光 ===== */
+  #bgLayer{position:fixed;left:0;top:0;width:100%;height:100%;display:none;z-index:0;pointer-events:none;}
+  #bgLayer img{width:100%;height:100%;object-fit:cover;-webkit-object-fit:cover;display:block;}
+  #bgLayer video{width:100%;height:100%;object-fit:cover;-webkit-object-fit:cover;display:block;}
+  #bgLayer video.hide,#bgLayer img.hide{display:none;}
+  #ringGlow{
+    position:fixed;left:50%;top:43%;width:58%;aspect-ratio:1/1;display:none;z-index:1;pointer-events:none;
+    transform:translate(-50%,-50%);
+    background:radial-gradient(50% 50% at 50% 50%, rgba(196,150,255,.26) 0%, rgba(120,190,255,.12) 52%, rgba(0,0,0,0) 74%);
+    filter:blur(12px);opacity:.26;will-change:opacity,transform;
+  }
+  #ringStroke{
+    position:fixed;left:50%;top:43%;width:50%;aspect-ratio:1/1;display:none;z-index:1;pointer-events:none;
+    transform:translate(-50%,-50%);border-radius:50%;
+    border:1px solid rgba(224,232,255,.12);
+    box-shadow:0 0 20px rgba(170,150,255,.16), inset 0 0 16px rgba(120,190,255,.10);
+    opacity:.3;will-change:opacity,transform;
+  }
+  body.ring #face{display:none;}
+  body.ring #speech .ch{
+    transform:scale(.16) translate3d(0,0,0);
+    transition:opacity .34s ease-out,transform .42s cubic-bezier(.22,.61,.36,1);
+  }
+
+  #speech{position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden;z-index:20;}
+  #diagBadge{position:fixed;left:8px;bottom:8px;z-index:60;max-width:70%;padding:6px 8px;border-radius:6px;
+    background:rgba(120,0,0,.82);color:#fff;font-size:11px;line-height:1.35;display:none;pointer-events:none;white-space:pre-wrap;}
+  #diagBadge.show{display:block;}
+  #speech .line{
+    position:absolute;left:0;width:100%;
+    display:-webkit-flex;display:flex;
+    -webkit-flex-wrap:wrap;flex-wrap:wrap;
+    -webkit-justify-content:center;justify-content:center;
+    padding:0 10%;box-sizing:border-box;opacity:0;
+    will-change:transform,opacity;
+    -webkit-transition:opacity .22s linear;transition:opacity .22s linear;
+  }
+  #speech .ch{
+    display:inline-block;
+    font-size:var(--fs,26px);
+    line-height:1.46;
+    white-space:pre;
+    color:var(--cc,#fff6e8);
+    font-family:var(--ff,"PingFang SC","HarmonyOS Sans SC","Noto Sans CJK SC","Source Han Sans SC",-apple-system,sans-serif);
+    font-weight:var(--fw,500);
+    letter-spacing:var(--ls,.05em);
+    text-shadow:0 1px 10px rgba(0,0,0,.55);
+    opacity:0;
+    -webkit-transform:translate3d(0,7px,0);transform:translate3d(0,7px,0);
+    -webkit-transition:opacity .28s ease-out,-webkit-transform .28s cubic-bezier(.22,.61,.36,1);
+    transition:opacity .28s ease-out,transform .28s cubic-bezier(.22,.61,.36,1);
+    will-change:opacity,transform;
+  }
+  #speech .sp{display:inline-block;width:.36em;}
+</style>
+</head>
+<body>
+<div id="halo"></div>
+<div id="bgLayer">
+  <video id="bgVideo" muted loop autoplay playsinline disablepictureinpicture preload="auto" x-webkit-airplay="deny"></video>
+  <img id="bgImg" alt="">
+</div>
+<div id="ringGlow"></div>
+<div id="ringStroke"></div>
+<div id="face">
+  <div id="avatar">
+    <img id="imgIdle" alt="">
+    <img id="imgTalk" alt="">
+    <img id="imgWink" alt="">
+    <img id="imgMood" alt="">
+    <div id="spriteClip"><div id="sprite"></div></div>
+  </div>
+</div>
+<canvas id="l2dCv"></canvas>
+<canvas id="l2d5Cv"></canvas>
+<canvas id="vrmCv"></canvas>
+<div id="speech"></div>
+<div id="diagBadge"></div>
+
+<script src="l2d/bridge.js"></script>
+<script src="l2d/bridge5.js"></script>
+<script src="vrm/bridge3d.js"></script>
+<script>
+var THEMES = [
+  {k:'nezha',      n:'小吒',   i:'themes/nezha/idle.webp',      t:'themes/nezha/talk.webp',      w:'themes/nezha/wink.webp'},
+  {k:'zhidong',    n:'知冬',   s:'themes/zhidong/sprite.webp', fw:900, fh:1000, gap:12},
+  {k:'lanjian',    n:'蓝笺',   s:'themes/lanjian/sprite.webp', fw:900, fh:1230, gap:12,
+    bgVideo:'themes/bg/lanjian_bg.mp4', bg:'themes/bg/lanjian_bg.webp'},
+  {k:'leizong',    n:'主播',   i:'themes/leizong/idle.webp',    t:'themes/leizong/talk.webp',    w:'themes/leizong/wink.webp'},
+  {k:'girl',       n:'小棉',   i:'themes/girl/idle.webp',       t:'themes/girl/talk.webp',       w:'themes/girl/wink.webp'},
+  {k:'trump',      n:'小柏',   i:'themes/trump/idle.webp',      t:'themes/trump/talk.webp',      w:'themes/trump/wink.webp'},
+  {k:'bigeyedyn',  n:'青芽',   i:'themes/bigeyedyn/idle.webp',  t:'themes/bigeyedyn/talk.webp',  w:'themes/bigeyedyn/wink.webp'},
+  {k:'neon',       n:'光环',   i:'themes/neon/idle.webp',       t:'themes/neon/talk.webp',       w:'themes/neon/wink.webp',
+    bgVideo:'themes/bg/neon_bg.mp4', bg:'themes/bg/neon_bg.webp'},
+  {k:'alien',      n:'绿眸星宝', i:'themes/alien/idle.webp',    t:'themes/alien/talk.webp',    w:'themes/alien/wink.webp'},
+  {k:'astro',      n:'银盔宇航', i:'themes/astro/idle.webp',    t:'themes/astro/talk.webp',    w:'themes/astro/wink.webp'},
+  {k:'nova',       n:'星环能量体', i:'themes/nova/idle.webp',    t:'themes/nova/talk.webp',     w:'themes/nova/wink.webp'},
+  {k:'genius',     n:'天才童声', i:'themes/genius/idle.webp',    t:'themes/genius/talk.webp',    w:'themes/genius/wink.webp',
+    em:{ happy:'themes/genius/happy.webp', laughing:'themes/genius/laughing.webp', sad:'themes/genius/sad.webp', confident:'themes/genius/confident.webp', embarrassed:'themes/genius/embarrassed.webp', surprised:'themes/genius/surprised.webp', angry:'themes/genius/angry.webp', thinking:'themes/genius/thinking.webp' }},
+  {k:'naituan',    n:'奶气萌娃', i:'themes/naituan/idle.webp',   t:'themes/naituan/talk.webp',   w:'themes/naituan/wink.webp'},
+  {k:'meteor',     n:'流星雨',   i:'themes/meteor/idle.webp',    t:'themes/meteor/talk.webp',    w:'themes/meteor/wink.webp'},
+  {k:'longwan',    n:'龙婉',     i:'themes/longwan/idle.webp',    t:'themes/longwan/talk.webp',   w:'themes/longwan/wink.webp'},
+  {k:'longcheng',  n:'龙橙',     i:'themes/longcheng/idle.webp',  t:'themes/longcheng/talk.webp', w:'themes/longcheng/wink.webp'},
+];
+
+var FONTS = [
+  {k:'hei',      ff:'sans-serif,"Noto Sans CJK SC",sans-serif', fw:'500', ls:'.04em'},   /* 黑体 */
+  {k:'kai',      ff:'"XZKai",serif', fw:'400', ls:'.02em'},                              /* 楷体 */
+  {k:'brush',    ff:'"XZBrush",cursive', fw:'400', ls:'.03em'},                          /* 毛笔行楷 */
+  {k:'kuaile',   ff:'"XZKuaiLe",sans-serif', fw:'400', ls:'.02em'},                      /* 站酷快乐体 */
+  {k:'huangyou', ff:'"XZHuangYou",sans-serif', fw:'400', ls:'.02em'},                    /* 站酷黄油体 */
+  {k:'xiaowei',  ff:'"XZXiaoWei",serif', fw:'400', ls:'.03em'},                          /* 站酷小薇 */
+];
+/* 系统标准字族下拉：不打包文件，调用手机系统字体，缺字回退毛笔 */
+var SYS_FONTS = [
+  {k:'serif',    n:'明体',   ff:'"Noto Serif CJK SC","Source Han Serif SC","Songti SC",serif', fw:'400', ls:'.03em'},
+  {k:'mono',     n:'等宽体', ff:'"Noto Sans Mono CJK SC","Source Han Mono SC",monospace', fw:'400', ls:'.02em'},
+  {k:'rounded',  n:'细圆体', ff:'"HarmonyOS Sans SC","MiSans","Noto Sans CJK SC",sans-serif', fw:'300', ls:'.03em'},
+  {k:'titlehei', n:'标题黑', ff:'"Noto Sans CJK SC","Source Han Sans SC",sans-serif', fw:'700', ls:'.04em'},
+  {k:'cursive',  n:'草书',   ff:'cursive,"XZBrush",cursive', fw:'400', ls:'.03em'},
+  {k:'system',   n:'系统默认', ff:'system-ui,-apple-system,"Noto Sans CJK SC",sans-serif', fw:'400', ls:'.02em'}
+];
+var capStyle = { color: '#A9D8FF', size: 21, font: 2, localFam: '', importFam: '' };
+var __importFontStyle = null;
+
+function registerImportedFont(url) {
+  try {
+    if (__importFontStyle) { __importFontStyle.remove(); __importFontStyle = null; }
+    var st = document.createElement('style');
+    st.textContent = "@font-face{font-family:'ImportedFont';src:url('" + url + "');font-display:swap;}";
+    document.head.appendChild(st);
+    __importFontStyle = st;
+    capStyle.importFam = 'ImportedFont';
+    if (document.fonts && document.fonts.load) {
+      document.fonts.load('20px "ImportedFont"').then(applyCapStyle, applyCapStyle);
+    } else { applyCapStyle(); }
+  } catch (e) { capStyle.importFam = ''; }
+}
+function clearImportedFont() {
+  if (__importFontStyle) { __importFontStyle.remove(); __importFontStyle = null; }
+  capStyle.importFam = '';
+  applyCapStyle();
+}
+
+window.AvatarAPI = {
+  speaking: false,
+  caption: '',
+  mood: 'calm',
+  theme: 'lanjian',
+  ringMode: false,
+  setCaption: function (t) { this.caption = (t == null ? '' : String(t)); },
+  drag: function (x, y, down) { if (window.__model && window.__model.drag) window.__model.drag(x, y, down); },
+  setSpeaking: function (b) {
+    b = !!b;
+    if (b === this.speaking) return;
+    this.speaking = b;
+    applySpeaking(b);
+  },
+  setMood: function (m) { this.mood = m || 'calm'; scheduleMoodFallback(); paint(); },
+  setAvatarScale: function (v) {
+    v = Number(v); if (!isFinite(v)) v = 1;
+    window.__avatarScale = Math.max(0.5, Math.min(5.0, v));
+    applyAvatarPlacement();
+  },
+  setAvatarOffset: function (x, y) {
+    x = Number(x); y = Number(y);
+    if (!isFinite(x)) x = 0; if (!isFinite(y)) y = 0;
+    window.__avatarOffX = Math.max(-0.70, Math.min(0.70, x));
+    window.__avatarOffY = Math.max(-0.70, Math.min(0.70, y));
+    applyAvatarPlacement();
+  },
+  setAvatarBottomAlign: function (on) {
+    window.__avatarBottom = !!on;
+    applyAvatarPlacement();
+  },
+  setTheme: function (name) { applyTheme(name); },
+  addTheme: function (o) { addTheme(o); },
+  removeTheme: function (k) { removeTheme(k); },
+  clearImportedFont: function () { clearImportedFont(); },
+  setCaptionStyle: function (o) {
+    if (o) {
+      if (o.color) capStyle.color = o.color;
+      if (typeof o.size === 'number') capStyle.size = o.size;
+      if (typeof o.font === 'number') capStyle.font = Math.max(0, Math.min(FONTS.length - 1, o.font | 0));
+      if (typeof o.localFont === 'string') capStyle.localFam = o.localFont || '';
+      if (typeof o.importFont === 'string') capStyle.importFam = o.importFont || '';
+    }
+    // 导入字体优先，其次系统字族，最后内置/系统档
+    if (capStyle.importFam) { applyCapStyle(); return; }
+    var fam = (capStyle.localFam || '').trim();
+    if (fam) { applyCapStyle(); return; }
+    // 字体先加载完再切换，避免切换瞬间先露黑体再跳字
+    var f = FONTS[capStyle.font] || FONTS[0];
+    var fam0 = (f.ff.split(',')[0] || '').replace(/["']/g, '').trim();
+    var generic = { 'sans-serif': 1, 'serif': 1, 'cursive': 1, 'monospace': 1, 'system-ui': 1 };
+    if (fam0 && !generic[fam0] && document.fonts && document.fonts.load) {
+      document.fonts.load('20px "' + fam0 + '"').then(applyCapStyle, applyCapStyle);
+      return;
+    }
+    applyCapStyle();
+  },
+  setBgColor: function (hex) {
+    if (hex) document.body.style.background = hex;
+  }
+};
+
+var faceEl = document.getElementById('face');
+var avatarEl = document.getElementById('avatar');
+var imgIdle = document.getElementById('imgIdle');
+var imgTalk = document.getElementById('imgTalk');
+var imgWink = document.getElementById('imgWink');
+var imgMood = document.getElementById('imgMood');
+var sprEl = document.getElementById('sprite');
+var clipEl = document.getElementById('spriteClip');
+var bgLayer = document.getElementById('bgLayer');
+var bgImg = document.getElementById('bgImg');
+var bgVideo = document.getElementById('bgVideo');
+var ringGlow = document.getElementById('ringGlow');
+var ringStroke = document.getElementById('ringStroke');
+var cur = THEMES[2];
+
+var mouthRun = false;
+var mouthOpen = false;
+var winkTimer = null;
+var winkOn = false;
+var moodTimer = null;
+var MOOD_FALLBACK_MS = 3500;   /* 情绪帧停顿无新标签后回落到平静 */
+
+function findTheme(k) {
+  for (var i = 0; i < THEMES.length; i++) if (THEMES[i].k === k) return THEMES[i];
+  return THEMES[0];
+}
+
+/* 2D 模型文件名解析（内置注册表 / THEMES / 外部注入） */
+function resolveL2dFile(dir) {
+  var reg = (window.__l2dModels && window.__l2dModels[dir]);
+  if (reg && reg.model) return reg.model;
+  for (var i = 0; i < THEMES.length; i++) {
+    if (THEMES[i].l2d === dir && THEMES[i].model) return THEMES[i].model;
+  }
+  return dir + '.model3.json';
+}
+
+/* 2D Live2D 统一走 pixi 桥接（内置 Core 5.1，可解析 v4/v5 moc3）；
+   不再按 moc 版本分流到自研原生 WebGL 桥接。 */
+var L2D_BASE = window.__l2dBase || 'https://l2d.local/';
+var l2dCurrent = null, l2dCurrentDir = null;
+
+/* 2D 双后端：Cubism 4 走 pixi 桥(L2D)，Cubism 5 走原生 WebGL 桥(L2D5)；按 model3.json 的 Version 分流。 */
+var back4 = null, back5 = null;
+function getBack4() { if (!back4) back4 = window.L2D || null; return back4; }
+function getBack5() { if (!back5) back5 = window.L2D5 || null; return back5; }
+function l2dModelUrl(dir) {
+  var mf = resolveL2dFile(dir);
+  return (window.__l2dBase || 'https://l2d.local/') + encodeURIComponent(dir) + '/' + encodeURIComponent(mf);
+}
+function pickL2dBack(dir) {
+  return fetch(l2dModelUrl(dir)).then(function (r) { return r.json(); }).then(function (j) {
+    var v = parseFloat(j && j.Version);
+    return (isFinite(v) && v >= 5) ? getBack5() : getBack4();
+  }).catch(function () { return getBack4(); });
+}
+function hideBothL2d() {
+  try { var b4 = getBack4(); if (b4) b4.hide(); } catch (e) {}
+  try { var b5 = getBack5(); if (b5) b5.hide(); } catch (e) {}
+}
+
+window.L2DBridge = {
+  show: function (dir) {
+    // 复用前先确认当前桥确实处于可见激活态；若已被 hide（画布 none），则清记忆重新分流拉起，避免 3D→2D 回到同一模型时黑屏
+    if (l2dCurrentDir === dir && l2dCurrent) {
+      if (l2dCurrent.active && l2dCurrent.active()) return Promise.resolve(true);
+      l2dCurrent = null; l2dCurrentDir = null;
+    }
+    hideBothL2d();
+    l2dCurrentDir = dir;
+    return pickL2dBack(dir).then(function (back) {
+      if (!back) return Promise.resolve(false);
+      l2dCurrent = back;
+      return back.show(dir);
+    });
+  },
+  hide: function () { hideBothL2d(); l2dCurrent = null; l2dCurrentDir = null; },
+  speak: function (on) { if (l2dCurrent && l2dCurrent.speak) l2dCurrent.speak(on); },
+  setMood: function (m) { if (l2dCurrent && l2dCurrent.setMood) l2dCurrent.setMood(m); },
+  gesture: function (n) { if (l2dCurrent && l2dCurrent.gesture) l2dCurrent.gesture(n); },
+  tap: function (x, y) { if (l2dCurrent && l2dCurrent.tap) l2dCurrent.tap(x, y); },
+  drag: function (x, y, down) { if (l2dCurrent && l2dCurrent.drag) l2dCurrent.drag(x, y, down); },
+  setMouthVolume: function (v) { if (l2dCurrent && l2dCurrent.setMouthVolume) l2dCurrent.setMouthVolume(v); },
+  cameraPose: function (p) { if (l2dCurrent && l2dCurrent.cameraPose) l2dCurrent.cameraPose(p); },
+  setCameraFollow: function (on) { if (l2dCurrent && l2dCurrent.setCameraFollow) l2dCurrent.setCameraFollow(on); },
+  active: function () { return !!(l2dCurrent && l2dCurrent.active && l2dCurrent.active()); },
+  ready: function () { return !!(l2dCurrent && l2dCurrent.ready && l2dCurrent.ready()); },
+  refit: function () { if (l2dCurrent && l2dCurrent.refit) l2dCurrent.refit(); },
+  motions: function () { return (l2dCurrent && l2dCurrent.motions) ? l2dCurrent.motions() : []; },
+  expressions: function () { return (l2dCurrent && l2dCurrent.expressions) ? l2dCurrent.expressions() : []; }
+};
+
+/* 当前形象桥接：2D Live2D 与 3D VRM 同名接口统一分派 */
+function modelBridge() {
+  if (cur && cur.l2d) return window.L2DBridge || null;
+  if (cur && cur.vrm) return window.VRM || null;
+  return null;
+}
+
+/* 全屏度量：模型画布铺满整屏；avatar 小框仅作为初始居中/贴底的定位基准 */
+window.__avatarMetrics = function () {
+  var W = window.innerWidth || 360, H = window.innerHeight || 640;
+  var base = document.getElementById('avatar');
+  var r = base ? base.getBoundingClientRect() : { left: 0, top: 0, width: W, height: H };
+  return { W: W, H: H, bx: r.left, by: r.top, bw: r.width, bh: r.height };
+};
+
+/* ===== 取景偏好：按主题/模型分别记忆大小、左右、上下、贴底；新主题复位默认 50% ===== */
+var AVATAR_DEF = { scale: 1, offX: 0, offY: 0, bottom: false };
+try { window.__avatarPrefs = JSON.parse(localStorage.getItem('xz.avatarPrefs') || '{}') || {}; }
+catch (e) { window.__avatarPrefs = {}; }
+
+function avatarPrefGet(k) {
+  try { return (k && window.__avatarPrefs[k]) || null; } catch (e) { return null; }
+}
+/* 进入主题：有记忆恢复记忆；没有则回到默认 50%，避免每次进来位置乱飘 */
+function avatarPrefApply(k) {
+  var p = avatarPrefGet(k);
+  /* 有记忆恢复记忆（图片/模型主题都保存本地位置）；无记忆回到默认上半屏 */
+  var scale = (p && typeof p.scale === 'number' && p.scale > 0) ? p.scale : AVATAR_DEF.scale;
+  var offX = (p && typeof p.offX === 'number') ? p.offX : AVATAR_DEF.offX;
+  var offY = (p && typeof p.offY === 'number') ? p.offY : AVATAR_DEF.offY;
+  /* 越界钳制：旧缓存里可能残留把角色顶出屏的异常偏移，超出安全区间回默认，正常记忆保留 */
+  var isModel = cur && (cur.l2d || cur.vrm);
+  /* 模型主题铺满整屏、允许较大平移；图片主题角色固定在上半屏小框，纵向非对称收紧：
+     上移只留少量余量防止头顶出屏，下移可稍多（下方留白给字幕） */
+  var xLim = isModel ? 0.35 : 0.20;
+  var yUp = isModel ? 0.35 : 0.06;
+  var yDown = isModel ? 0.35 : 0.15;
+  scale = Math.max(0.5, Math.min(3.0, scale));
+  offX = Math.max(-xLim, Math.min(xLim, offX));
+  offY = Math.max(-yUp, Math.min(yDown, offY));
+  window.__avatarScale = scale;
+  window.__avatarOffX = offX;
+  window.__avatarOffY = offY;
+  window.__avatarBottom = !!(p && p.bottom);
+  /* 若旧缓存越界，把钳制后的安全值写回，逐步修正异常记忆 */
+  try {
+    if (p && (p.scale !== scale || p.offX !== offX || p.offY !== offY)) {
+      window.__avatarPrefs[k] = { scale: scale, offX: offX, offY: offY, bottom: window.__avatarBottom };
+      localStorage.setItem('xz.avatarPrefs', JSON.stringify(window.__avatarPrefs));
+    }
+  } catch (e) {}
+}
+/* 调节后落盘到当前主题 */
+function avatarPrefSave() {
+  if (!cur || !cur.k) return;
+  window.__avatarPrefs[cur.k] = {
+    scale: window.__avatarScale, offX: window.__avatarOffX,
+    offY: window.__avatarOffY, bottom: !!window.__avatarBottom
+  };
+  try { localStorage.setItem('xz.avatarPrefs', JSON.stringify(window.__avatarPrefs)); } catch (e) {}
+}
+
+/* 大小 / 左右 / 上下 / 贴底调节的统一入口：模型主题走桥接 refit；静态图与精灵帧写定位变量 */
+function applyAvatarPlacement() {
+  avatarPrefSave();
+  var b = modelBridge();
+  if (b && b.refit) { b.refit(); return; }
+  var sc = (typeof window.__avatarScale === 'number' && window.__avatarScale > 0) ? window.__avatarScale : 1;
+  var ox = (typeof window.__avatarOffX === 'number' ? window.__avatarOffX : 0) * (window.innerWidth || 360);
+  var oy = (typeof window.__avatarOffY === 'number' ? window.__avatarOffY : 0) * (window.innerHeight || 640);
+  avatarEl.__userTx = ox; avatarEl.__userTy = oy; avatarEl.__userScale = sc;
+  window.__ovTx = ox; window.__ovTy = oy; window.__ovScale = sc;
+}
+window.__model = {
+  tap: function (x, y) { var b = modelBridge(); if (b && b.tap) b.tap(x, y); },
+  drag: function (x, y, down) { var b = modelBridge(); if (b && b.drag) b.drag(x, y, down); },
+  speak: function (on) { var b = modelBridge(); if (b && b.speak) b.speak(on); },
+  setMood: function (m) { var b = modelBridge(); if (b && b.setMood) b.setMood(m); },
+  setMouthVolume: function (v) { var b = modelBridge(); if (b && b.setMouthVolume) b.setMouthVolume(v); },
+  setCameraFollow: function (on) { var b = modelBridge(); if (b && b.setCameraFollow) b.setCameraFollow(on); },
+  cameraPose: function (p) { var b = modelBridge(); if (b && b.cameraPose) b.cameraPose(p); },
+  motions: function () { var b = modelBridge(); return (b && b.motions) ? b.motions() : []; },
+  expressions: function () { var b = modelBridge(); return (b && b.expressions) ? b.expressions() : []; },
+  gesture: function (n) { var b = modelBridge(); if (b && b.gesture) b.gesture(n); }
+};
+
+function layout() {
+  var W = window.innerWidth || 360;
+  var H = window.innerHeight || 640;
+  var boxH = Math.round(H * 0.44);
+  if (cur && (cur.l2d || cur.vrm)) {
+    // 模型主题（2D/3D）：舞台整屏取景，容器铺满整屏；宽高比由桥接 cover 按内容包围盒自适应
+    avatarEl.style.width = W + 'px';
+    avatarEl.style.height = H + 'px';
+  } else {
+    avatarEl.style.width = Math.round(W * 0.78) + 'px';
+    avatarEl.style.height = boxH + 'px';
+  }
+  faceEl.style.top = Math.round(H * 0.055) + 'px';
+  if (cur && cur.s) fitSprite();
+  if (cur && cur.l2d && window.L2DBridge) L2DBridge.show(cur.l2d);
+  if (cur && cur.vrm && window.VRM) VRM.show(cur.vrm, cur.model);
+
+  var fs = capStyle.size > 0
+      ? Math.round(capStyle.size * W / 393)
+      : Math.round(W * 0.05);
+  document.body.style.setProperty('--fs', fs + 'px');
+}
+
+function fitSprite() {
+  var bw = parseInt(avatarEl.style.width, 10) || 300;
+  var bh = parseInt(avatarEl.style.height, 10) || 400;
+  var sc = Math.min(bw / cur.fw, bh / cur.fh);
+  var w = Math.round(cur.fw * sc), h = Math.round(cur.fh * sc);
+  var g = Math.round((cur.gap || 0) * sc);
+  clipEl.style.width = w + 'px';
+  clipEl.style.height = h + 'px';
+  clipEl.style.left = Math.round((bw - w) / 2) + 'px';
+  clipEl.style.top = Math.round((bh - h) / 2) + 'px';
+  sprEl.style.height = (h * 3 + g * 2) + 'px';
+  sprEl.__h = h; sprEl.__g = g;
+  moveSprite();
+}
+
+function moveSprite() {
+  var h = sprEl.__h || 0, g = sprEl.__g || 0;
+  var idx = mouthOpen ? 1 : (winkOn ? 2 : 0);
+  var y = -(idx * (h + g));
+  sprEl.style.transform = 'translate3d(0,' + y + 'px,0)';
+  sprEl.style.webkitTransform = 'translate3d(0,' + y + 'px,0)';
+}
+
+function moodFrame() {
+  if (!cur || !cur.em) return null;
+  return cur.em[AvatarAPI.mood] || null;
+}
+
+function applyMoodLayer(src) {
+  if (!src) { imgMood.classList.remove('on'); return; }
+  if (imgMood.dataset.src !== src) { imgMood.dataset.src = src; imgMood.src = src; }
+  imgMood.classList.add('on');
+}
+
+function paint() {
+  /* 模型主题（2D/3D）：表情交给模型，走 expression 切换 */
+  if (cur && (cur.l2d || cur.vrm)) {
+    var mb = modelBridge();
+    if (mb && mb.setMood) mb.setMood(AvatarAPI.mood);
+    return;
+  }
+  /* 拼图模式：整张 sprite 只解码一次，靠移动取景框换帧，不换图、不闪 */
+  if (cur && cur.s) {
+    moveSprite();
+    return;
+  }
+  var msrc = moodFrame();
+  if (cur && !cur.t) {          /* 单图主题：不张嘴、不眨眼，保持稳定 */
+    imgTalk.classList.remove('on');
+    imgWink.classList.remove('on');
+    applyMoodLayer(msrc);
+    return;
+  }
+  if (msrc) {
+    /* 情绪帧优先：盖住说话嘴型与眨眼 */
+    applyMoodLayer(msrc);
+    imgTalk.classList.remove('on');
+    imgWink.classList.remove('on');
+  } else {
+    imgMood.classList.remove('on');
+    imgTalk.classList.toggle('on', mouthOpen);
+    imgWink.classList.toggle('on', winkOn && !mouthOpen);
+  }
+}
+
+/* 情绪帧停顿无新标签后回落平静，避免表情卡住 */
+function scheduleMoodFallback() {
+  clearTimeout(moodTimer);
+  moodTimer = setTimeout(function () {
+    AvatarAPI.mood = 'calm';
+    paint();
+  }, MOOD_FALLBACK_MS);
+}
+
+function stopBgVideo() {
+  bgVideo.onplaying = null;
+  bgVideo.onerror = null;
+  bgVideo.removeAttribute('src');
+  try { bgVideo.load(); } catch (e) {}
+}
+
+/* 背景：主题挂 bgVideo 时优先循环播放视频，bg 静态图作首帧兜底与出错回退；两者都没有则隐藏背景层 */
+function applyBg(t) {
+  stopBgVideo();
+  bgImg.removeAttribute('src');
+  bgVideo.classList.remove('hide');
+  bgImg.classList.remove('hide');
+  var hasVideo = !!(t && t.bgVideo);
+  var hasImg = !!(t && t.bg);
+  if (!hasVideo && !hasImg) { bgLayer.style.display = 'none'; return; }
+  bgLayer.style.display = 'block';
+  if (hasVideo) {
+    if (hasImg) { bgImg.src = t.bg; bgImg.classList.remove('hide'); }
+    else { bgImg.classList.add('hide'); }
+    bgVideo.poster = hasImg ? t.bg : '';
+    var reveal = false;
+    var onReady = function () {
+      if (reveal) return;
+      reveal = true;
+      bgImg.classList.add('hide');
+    };
+    var onErr = function () {
+      bgVideo.classList.add('hide');
+      if (hasImg) { bgImg.src = t.bg; bgImg.classList.remove('hide'); }
+    };
+    bgVideo.onloadeddata = onReady;
+    bgVideo.onplaying = onReady;
+    bgVideo.onerror = onErr;
+    bgVideo.src = t.bgVideo;
+    var p = bgVideo.play();
+    if (p && p.catch) p.catch(function () { onErr(); });
+  } else if (hasImg) {
+    bgVideo.classList.add('hide');
+    bgImg.src = t.bg;
+  }
+}
+
+function applyTheme(k) {
+  bootApplied = true;
+  clearTimeout(bootTimer);
+  faceEl.style.opacity = '1';
+  var prevK = AvatarAPI.theme;  // 记录切换前的主题，供模型加载失败时回退
+  cur = findTheme(k);
+  AvatarAPI.theme = cur.k;
+  // 恢复该主题记忆的取景；新主题回到默认 50%
+  avatarPrefApply(cur.k);
+  applyAvatarPlacement();
+  try { console.log('place k=' + cur.k + ' s=' + window.__avatarScale.toFixed(3)
+      + ' x=' + window.__avatarOffX.toFixed(3) + ' y=' + window.__avatarOffY.toFixed(3)
+      + ' bottom=' + !!window.__avatarBottom); } catch (e) {}
+  var isRing = cur.special === 'ring';
+  AvatarAPI.ringMode = isRing;
+  document.body.classList.toggle('ring', isRing);
+  if (isRing) {
+    applyBg(cur);
+    ringGlow.style.display = 'block';
+    ringStroke.style.display = 'block';
+    clipEl.style.display = 'none';
+    sprEl.style.backgroundImage = 'none';
+    imgIdle.style.display = 'none';
+    imgTalk.style.display = 'none';
+    imgWink.style.display = 'none';
+    imgMood.style.display = 'none';
+    mouthOpen = false; winkOn = false;
+    return;
+  }
+  applyBg(cur);
+  ringGlow.style.display = 'none';
+  ringStroke.style.display = 'none';
+  /* 模型主题（2D Live2D / 3D VRM）：隐藏位图层，交给对应桥接层渲染；模型不在包内，缺失时回退 */
+  if (cur.l2d || cur.vrm) {
+    imgIdle.style.display = 'none';
+    imgTalk.style.display = 'none';
+    imgWink.style.display = 'none';
+    imgMood.style.display = 'none';
+    clipEl.style.display = 'none';
+    sprEl.style.backgroundImage = 'none';
+    mouthOpen = false; winkOn = false;
+    // 先彻底收起另一条模型链路（隐藏画布、停渲染循环），避免 2D/3D 叠在一起
+    try { if (window.L2DBridge) window.L2DBridge.hide(); } catch (e) {}
+    try { if (window.VRM) window.VRM.hide(); } catch (e) {}
+    var diagBadge = document.getElementById('diagBadge');
+    try { if (diagBadge) { diagBadge.classList.remove('show'); diagBadge.textContent = ''; } } catch (e) {}
+    var failBack = function () {
+      window.__onL2DFail = null; window.__onModelFail = null;
+      try {
+        var f = window.__lastModelFail || {};
+        var d = f.diag || {};
+        var detail = 'C' + (d.core ? '1' : '0') + ' R' + (d.coreReady ? '1' : '0') +
+          ' F' + (d.fw ? '1' : '0') + ' M' + (d.model ? '1' : '0') +
+          ' D' + (d.drawables ? '1' : '0') + ' GL' + (d.glType || '?') +
+          ' dc=' + (d.drawableCount != null ? d.drawableCount : '?') +
+          ' tex=' + (d.texOk != null ? d.texOk : '?') +
+          ' ms=' + (d.mocSize != null ? d.mocSize : '?');
+        if (diagBadge) {
+          diagBadge.textContent = '模型加载失败 [' + (f.bridge || '') + '/' + (f.stage || '?') + '] ' + (f.message || '') + '\n' + detail;
+          diagBadge.classList.add('show');
+        }
+      } catch (e) {}
+      if (prevK && prevK !== cur.k) applyTheme(prevK);
+    };
+    window.__onL2DFail = failBack;
+    window.__onModelFail = failBack;
+    if (cur.l2d && window.L2DBridge) L2DBridge.show(cur.l2d);
+    else if (cur.vrm && window.VRM) VRM.show(cur.vrm, cur.model);
+    return;
+  }
+  if (window.L2DBridge) L2DBridge.hide();
+  if (window.VRM) VRM.hide();
+  /* 图片/静态主题：解绑旧模型残留的失败回调，避免旧模型异步加载/渲染报错触发闭包回退到模型主题 */
+  window.__onL2DFail = null;
+  window.__onModelFail = null;
+  if (cur.s) {
+    imgIdle.style.display = 'none';
+    imgTalk.style.display = 'none';
+    imgWink.style.display = 'none';
+    imgMood.style.display = 'none';
+    sprEl.style.backgroundImage = "url('" + cur.s + "')";
+    clipEl.style.display = 'block';
+    fitSprite();
+  } else {
+    clipEl.style.display = 'none';
+    sprEl.style.backgroundImage = 'none';
+    imgIdle.style.display = '';
+    imgTalk.style.display = '';
+    imgWink.style.display = '';
+    imgMood.style.display = '';
+    imgIdle.src = cur.i;
+    if (cur.t) {
+      imgTalk.style.display = '';
+      imgTalk.src = cur.t;
+    } else {
+      imgTalk.style.display = 'none';
+      imgTalk.removeAttribute('src');
+    }
+    if (cur.w) {
+      imgWink.style.display = '';
+      imgWink.src = cur.w;
+    } else {
+      imgWink.style.display = 'none';
+      imgWink.removeAttribute('src');
+    }
+  }
+  mouthOpen = false; winkOn = false;
+  clearTimeout(moodTimer);
+  AvatarAPI.mood = 'calm';
+  imgMood.dataset.src = '';
+  imgMood.classList.remove('on');
+  paint();
+  if (window.__speechRefresh) window.__speechRefresh();
+}
+
+/* 说话：嘴巴一张一合 */
+function tickMouth() {
+  if (!mouthRun) { mouthOpen = false; paint(); return; }
+  mouthOpen = !mouthOpen;
+  paint();
+  setTimeout(tickMouth, mouthOpen ? 190 : 160);
+}
+
+function applySpeaking(on) {
+  /* 模型主题（2D/3D）：口型由模型参数/表情驱动，不走三帧切换 */
+  if (cur && (cur.l2d || cur.vrm)) {
+    mouthRun = false; mouthOpen = false;
+    var mb = modelBridge();
+    if (mb && mb.speak) mb.speak(on);
+    return;
+  }
+  if (cur && !cur.s && !cur.t) { mouthOpen = false; paint(); return; }
+  if (on) {
+    mouthRun = true;
+    tickMouth();
+  } else {
+    mouthRun = false;
+    mouthOpen = false;
+    paint();
+  }
+}
+
+/* 不说话时，隔几秒眨一次眼 */
+function scheduleWink() {
+  clearTimeout(winkTimer);
+  winkTimer = setTimeout(function () {
+    if (AvatarAPI.speaking) { scheduleWink(); return; }
+    winkOn = true; paint();
+    setTimeout(function () {
+      winkOn = false; paint();
+      scheduleWink();
+    }, 190);
+  }, 3000 + Math.random() * 3200);
+}
+
+function applyCapStyle() {
+  var b = document.body;
+  var f = FONTS[capStyle.font] || FONTS[0];
+  var use = f, ff = f.ff;
+  if (capStyle.importFam) {
+    ff = '"ImportedFont",sans-serif,"XZBrush",cursive';
+  } else {
+    var fam = (capStyle.localFam || '').trim();
+    if (fam) {
+      var sys = null;
+      for (var i = 0; i < SYS_FONTS.length; i++) { if (SYS_FONTS[i].k === fam) { sys = SYS_FONTS[i]; break; } }
+      if (sys) { use = sys; ff = sys.ff; }
+      else { ff = '"' + fam + '",sans-serif,"XZBrush",cursive'; }
+    }
+  }
+  b.style.setProperty('--cc', capStyle.color);
+  b.style.setProperty('--ff', ff);
+  b.style.setProperty('--fw', use.fw);
+  b.style.setProperty('--ls', use.ls);
+  layout();
+  if (window.__speechRefresh) window.__speechRefresh();
+}
+
+window.addEventListener('resize', function () { layout(); });
+window.addEventListener('orientationchange', function () { setTimeout(layout, 120); });
+
+/* ===== 手势取景：单指拖动平移，双指捏合缩放；面板滑杆保留并存，按主题记忆 ===== */
+(function () {
+  var g = { mode: null, startX: 0, startY: 0, startOffX: 0, startOffY: 0, startDist: 0, startScale: 1, moved: false };
+  function dist(a, b) { var dx = a.clientX - b.clientX, dy = a.clientY - b.clientY; return Math.sqrt(dx * dx + dy * dy); }
+  function clampScale(v) { return Math.max(0.5, Math.min(5.0, v)); }
+  function clampOff(v) { return Math.max(-0.70, Math.min(0.70, v)); }
+
+  /* 静态帧：离屏 canvas 读取非透明像素边界，得到角色在图片内的比例包围盒（缓存）；
+     读不到（跨域/未加载）返回 null，回退到整帧矩形。 */
+  var _imgBoxCache = {};
+  function measureImgContent(img) {
+    var src = img.getAttribute('src') || '';
+    if (_imgBoxCache[src] !== undefined) return _imgBoxCache[src];
+    var box = null;
+    var nw = img.naturalWidth, nh = img.naturalHeight;
+    if (nw <= 8 || nh <= 8) { _imgBoxCache[src] = null; return null; } // 未加载完，下次重算
+    try {
+        var cv = document.createElement('canvas');
+        cv.width = nw; cv.height = nh;
+        var cx = cv.getContext('2d', { willReadFrequently: true });
+        cx.drawImage(img, 0, 0);
+        var d = cx.getImageData(0, 0, nw, nh).data;
+        var minX = nw, minY = nh, maxX = 0, maxY = 0, hit = false;
+        for (var y = 0; y < nh; y++) {
+          for (var x = 0; x < nw; x++) {
+            if (d[(y * nw + x) * 4 + 3] > 10) {
+              hit = true;
+              if (x < minX) minX = x; if (x > maxX) maxX = x;
+              if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (hit) box = { fx: minX / nw, fy: minY / nh, fx2: maxX / nw, fy2: maxY / nh };
+    } catch (e) { box = null; }
+    _imgBoxCache[src] = box;
+    return box;
+  }
+
+  // 触点是否落在模型本体（仅紧贴包围盒、外扩约 1% 内）；背景空白走视线跟随，不响应取景拖动/缩放
+  function hitModel(x, y) {
+    var b = null;
+    if (cur && (cur.l2d || cur.vrm)) {
+      b = window.__modelBox || null;
+    } else {
+      if (cur.s) {
+        /* 拼图 sprite：clipEl 已按单帧内容缩算，直接用其矩形 */
+        var clip = (clipEl && clipEl.offsetParent) ? clipEl : null;
+        if (clip) { var cr = clip.getBoundingClientRect(); b = { x: cr.left, y: cr.top, w: cr.width, h: cr.height }; }
+      } else {
+        /* 静态立绘：遍历可见帧，按非透明像素边界收紧到角色本体，避免整帧矩形的留白被当成可拖范围 */
+        var imgs = avatarEl.querySelectorAll('img');
+        var img = null;
+        for (var i = 0; i < imgs.length; i++) {
+          var ir = imgs[i].getBoundingClientRect();
+          if (ir.width > 2 && ir.height > 2) { img = imgs[i]; break; }
+        }
+        if (img) {
+          var rr = img.getBoundingClientRect();
+          var m = measureImgContent(img);
+          if (m) {
+            var x0 = rr.left + m.fx * rr.width, y0 = rr.top + m.fy * rr.height;
+            var x1 = rr.left + m.fx2 * rr.width, y1 = rr.top + m.fy2 * rr.height;
+            b = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+          } else {
+            b = { x: rr.left, y: rr.top, w: rr.width, h: rr.height };
+          }
+        }
+      }
+    }
+    if (!b) return false; // 模型主题取不到包围盒时不放行整屏，避免空白被当成模型取景
+    // 图片主题在角色本体四周外扩 2% 余量；模型主题包围盒已在桥接层内收窄，不再额外外扩
+    var isModel = cur && (cur.l2d || cur.vrm);
+    var padX = isModel ? 0 : b.w * 0.02;
+    var padY = isModel ? 0 : b.h * 0.02;
+    // 最小命中兜底：模型缩得很小时给一个可点/可捏的小范围，不把整屏撑成热区
+    var MIN = 56;
+    var bcx = b.x + b.w / 2, bcy = b.y + b.h / 2;
+    var bw = Math.max(b.w + padX * 2, MIN), bh = Math.max(b.h + padY * 2, MIN);
+    var bx = bcx - bw / 2, by = bcy - bh / 2;
+    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
+  }
+
+  // 触点相对画布中心归一化到 -1..1（上负下正），上报模型做头部/视线跟随
+  function reportLook(t, down) {
+    var W = window.innerWidth || 360, H = window.innerHeight || 640;
+    var nx = Math.max(-1, Math.min(1, (t.clientX - W / 2) / (W / 2)));
+    var ny = Math.max(-1, Math.min(1, (t.clientY - H / 2) / (H / 2)));
+    AvatarAPI.drag(nx, ny, down);
+  }
+
+  avatarEl.addEventListener('touchstart', function (e) {
+    var ts = e.touches;
+    if (!ts || ts.length === 0) return;
+    g.moved = false;
+    if (ts.length === 2) {
+      if (!hitModel(ts[0].clientX, ts[0].clientY) && !hitModel(ts[1].clientX, ts[1].clientY)) { g.mode = null; return; }
+      g.mode = 'pinch';
+      g.startDist = dist(ts[0], ts[1]);
+      g.startScale = (typeof window.__avatarScale === 'number' && window.__avatarScale > 0) ? window.__avatarScale : 1;
+    } else {
+      if (hitModel(ts[0].clientX, ts[0].clientY)) {
+        // 按在模型本体上：进入平移取景
+        g.mode = 'pan';
+        g.startX = ts[0].clientX; g.startY = ts[0].clientY;
+        g.startOffX = (typeof window.__avatarOffX === 'number' ? window.__avatarOffX : 0);
+        g.startOffY = (typeof window.__avatarOffY === 'number' ? window.__avatarOffY : 0);
+      } else {
+        // 按到背景空白：只做视线/头部跟随，不移动形象
+        g.mode = 'look';
+      }
+      reportLook(ts[0], true);
+    }
+  }, { passive: false });
+
+  avatarEl.addEventListener('touchmove', function (e) {
+    var ts = e.touches;
+    if (!ts || ts.length === 0 || g.mode == null) return;
+    if (g.mode === 'pinch' && ts.length === 2) {
+      var d = dist(ts[0], ts[1]);
+      if (g.startDist > 0) {
+        AvatarAPI.setAvatarScale(clampScale(g.startScale * d / g.startDist));
+      }
+      g.moved = true;
+      if (e.cancelable) e.preventDefault();
+    } else if (g.mode === 'pan' && ts.length === 1) {
+      var W = window.innerWidth || 360, H = window.innerHeight || 640;
+      var px = ts[0].clientX - g.startX, py = ts[0].clientY - g.startY;
+      if (Math.abs(px) + Math.abs(py) > 6) g.moved = true;
+      if (g.moved) {
+        AvatarAPI.setAvatarOffset(clampOff(g.startOffX + px / W), clampOff(g.startOffY + py / H));
+        reportLook(ts[0], true);
+        if (e.cancelable) e.preventDefault();
+      }
+    } else if (g.mode === 'look' && ts.length === 1) {
+      // 空白处拖动：跟随视线，形象保持原位
+      reportLook(ts[0], true);
+    }
+  }, { passive: false });
+
+  function end() { g.mode = null; g.moved = false; AvatarAPI.drag(0, 0, false); }
+  avatarEl.addEventListener('touchend', end);
+  avatarEl.addEventListener('touchcancel', end);
+})();
+
+restoreCustomThemes();
+var bootApplied = false;
+var bootTimer = setTimeout(function () { if (!bootApplied) applyTheme(window.__xzTheme || 'lanjian'); }, 800);
+faceEl.style.opacity = '0';
+applyCapStyle();
+layout();
+setTimeout(layout, 300);
+scheduleWink();
+
+/* 伪 Live2D：呼吸 + 轻微点头摇摆，rAF 正弦驱动，幅度克制 */
+function motionCfg() {
+  var k = cur ? cur.k : '';
+  /* 儿童向角色：摇头/点头/呼吸稍活泼，幅度仍克制不晃眼 */
+  if (k === 'genius' || k === 'naituan') {
+    return { rot: 1.8, ty: 4.5, tx: 2.2, breath: 0.016, swayP: 4.4, breathP: 3.0 };
+  }
+  return { rot: 1.1, ty: 3, tx: 1.5, breath: 0.012, swayP: 5.1, breathP: 3.4 };
+}
+(function lively(){
+  var t0 = performance.now();
+  function frame(now){
+    /* 模型主题（2D/3D）：自带动效与物理，外层不再叠加位移/旋转，避免双重晃动 */
+    if (cur && (cur.l2d || cur.vrm)) {
+      if (avatarEl.style.transform) avatarEl.style.transform = 'none';
+      requestAnimationFrame(frame);
+      return;
+    }
+    var t = (now - t0)/1000;
+    var cfg = motionCfg();
+    var sp = AvatarAPI.speaking ? 1.35 : 1;
+    var breath = Math.sin(t*2*Math.PI/cfg.breathP);
+    var sway  = Math.sin(t*2*Math.PI/cfg.swayP);
+    var nod   = Math.sin(t*2*Math.PI/cfg.swayP + 1.2);
+    var scale = 1 + breath*cfg.breath*sp;
+    var rot   = sway*cfg.rot*sp;
+    var ty    = nod*cfg.ty*sp;
+    var tx    = sway*cfg.tx*sp;
+    /* 用户调节的基础平移与缩放（滑杆）叠加在呼吸微动之上 */
+    var ux = window.__ovTx != null ? window.__ovTx : (avatarEl.__userTx || 0);
+    var uy = window.__ovTy != null ? window.__ovTy : (avatarEl.__userTy || 0);
+    var us = window.__ovScale != null ? window.__ovScale : (avatarEl.__userScale || 1);
+    avatarEl.style.transform = 'translate3d('+(tx+ux).toFixed(2)+'px,'+(ty+uy).toFixed(2)+'px,0) rotate('+rot.toFixed(2)+'deg) scale('+(scale*us).toFixed(4)+')';
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+
+/* 光环主题：圆环柔和呼吸。随小智说话节奏起伏，说话时稍快稍亮；待机时缓慢轻呼吸，不硬闪 */
+(function ringPulse(){
+  var t0 = performance.now();
+  var gCur = .26, sCur = .30, scCur = 1;
+  function lerp(a,b,k){ return a + (b-a)*k; }
+  function frame(now){
+    var t = (now - t0)/1000;
+    if (AvatarAPI.ringMode) {
+      var sp = AvatarAPI.speaking;
+      var freq = sp ? 1.1 : 0.33;
+      var wave = 0.5 - 0.5*Math.cos(t*2*Math.PI*freq);   // 平滑正弦，无跳变
+      var glowT   = sp ? (0.52 + wave*0.22) : (0.24 + wave*0.10);
+      var strokeT = sp ? (0.58 + wave*0.24) : (0.30 + wave*0.12);
+      var scaleT  = 1 + wave*(sp ? 0.032 : 0.010);
+      gCur   = lerp(gCur,   glowT,   0.12);
+      sCur   = lerp(sCur,   strokeT, 0.12);
+      scCur  = lerp(scCur,  scaleT,  0.12);
+      ringGlow.style.opacity = gCur.toFixed(3);
+      ringStroke.style.opacity = sCur.toFixed(3);
+      ringStroke.style.transform = 'translate(-50%,-50%) scale(' + scCur.toFixed(4) + ')';
+      ringGlow.style.transform = 'translate(-50%,-50%) scale(' + (1 + (scCur-1)*1.4).toFixed(4) + ')';
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+
+/* 预加载全部主题底图，避免切主题时白屏；加载失败会在控制台留痕 */
+(function preload(){
+  for (var i=0;i<THEMES.length;i++){
+    var t=THEMES[i];
+    if (!t.s && !t.i) continue;
+    var im=new Image();
+    im.onerror=(function(k){return function(){console.log('IMG_FAIL '+k);};})(t.k);
+    im.src=t.s || t.i;
+    if (t.bg){ var bgIm=new Image(); bgIm.src=t.bg; }
+    if (t.em){ for (var e in t.em){ var em=new Image(); em.src=t.em[e]; } }
+  }
+  imgIdle.onerror=function(){ console.log('IMG_FAIL idle '+cur.k); };
+  imgTalk.onerror=function(){ console.log('IMG_FAIL talk '+cur.k); };
+  imgWink.onerror=function(){ console.log('IMG_FAIL wink '+cur.k); };
+})();
+
+
+/* ===== 主题扩展：外部注入的形象（单图或三帧） ===== */
+var customRaw = [];
+function addTheme(o) {
+  if (!o || !o.k) return false;
+  var t = { k: o.k, n: o.n || o.k };
+  if (o.l2d) {
+    t.l2d = o.l2d;
+    t.model = o.model || '';
+    // 同步进桥接注册表，避免桥接回落猜测 model3.json 文件名
+    window.__l2dModels = window.__l2dModels || {};
+    window.__l2dModels[o.l2d] = { model: t.model };
+  } else if (o.vrm) {
+    t.vrm = o.vrm;
+    t.model = o.model || '';
+    window.__l2dModels = window.__l2dModels || {};
+    window.__l2dModels[o.vrm] = { model: t.model, kind: 'vrm' };
+  } else {
+    if (!o.src) return false;
+    t.i = o.src;
+    if (o.talk) t.t = o.talk;
+    if (o.wink) t.w = o.wink;
+  }
+  var hit = false;
+  for (var i = 0; i < THEMES.length; i++) {
+    if (THEMES[i].k === t.k) { THEMES[i] = t; hit = true; }
+  }
+  if (!hit) THEMES.push(t);
+  var raw = { k: t.k, n: t.n };
+  if (t.l2d) { raw.l2d = t.l2d; raw.model = t.model; }
+  else if (t.vrm) { raw.vrm = t.vrm; raw.model = t.model; }
+  else { raw.src = t.i; if (t.t) raw.talk = t.t; if (t.w) raw.wink = t.w; }
+  for (var j = customRaw.length - 1; j >= 0; j--) if (customRaw[j].k === t.k) customRaw.splice(j, 1);
+  customRaw.push(raw);
+  try { localStorage.setItem('xz.customThemes', JSON.stringify(customRaw)); } catch (e) {}
+  return true;
+}
+
+function removeTheme(k) {
+  for (var i = THEMES.length - 1; i >= 0; i--) if (THEMES[i].k === k) THEMES.splice(i, 1);
+  for (var j = customRaw.length - 1; j >= 0; j--) if (customRaw[j].k === k) customRaw.splice(j, 1);
+  try { localStorage.setItem('xz.customThemes', JSON.stringify(customRaw)); } catch (e) {}
+}
+
+function restoreCustomThemes() {
+  try {
+    var arr = JSON.parse(localStorage.getItem('xz.customThemes') || '[]');
+    customRaw = [];
+    for (var i = 0; i < arr.length; i++) addTheme(arr[i]);
+  } catch (e) { customRaw = []; }
+}
+
+window.__diag = function(){
+  var out=[];
+  for (var i=0;i<THEMES.length;i++){
+    var t=THEMES[i];
+    out.push({k:t.k, idle:!!t.i, talk:!!t.t, wink:!!t.w});
+  }
+  return {
+    theme: cur.k,
+    faceH: faceEl.getBoundingClientRect().height,
+    avatar: avatarEl.getBoundingClientRect(),
+    idleOK: imgIdle.naturalWidth>0,
+    talkOK: imgTalk.naturalWidth>0,
+    winkOK: imgWink.naturalWidth>0,
+    speaking: AvatarAPI.speaking,
+    themes: out
+  };
+};
+</script>
+<script src="speech.js"></script>
+</body>
+</html>

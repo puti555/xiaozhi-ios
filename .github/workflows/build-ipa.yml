@@ -66,6 +66,6 @@ jobs:
           echo "|---|---|" >> $GITHUB_STEP_SUMMARY
           echo "| 文件 | XzDaoDao-unsigned.ipa |" >> $GITHUB_STEP_SUMMARY
           echo "| 大小 | $(du -h $IPA | cut -f1) |" >> $GITHUB_STEP_SUMMARY
-          echo "| sha256 | `$(shasum -a 256 $IPA | cut -d' ' -f1)` |" >> $GITHUB_STEP_SUMMARY
+          echo "| sha256 | \`$(shasum -a 256 $IPA | cut -d' ' -f1)\` |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "语音是占位实现，包里能跑但多半不出声，接 Opus 后另说。" >> $GITHUB_STEP_SUMMARY

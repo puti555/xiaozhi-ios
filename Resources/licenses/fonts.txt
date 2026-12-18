@@ -1,0 +1,60 @@
+小智叨叨 · 内置字体许可说明
+================================
+
+本应用内置以下开源字体，均以 SIL Open Font License 1.1（下称 OFL）授权分发，
+许可全文见同目录 OFL-1.1.txt。
+
+处理说明：
+所有字体均做了两处处理——(1) 按 GB2312 全量字符集裁剪子集，以减小安装包体积；
+(2) 将字体内部名称改为本应用自有别名，以符合 OFL 对"修改版本不得使用保留字体名"
+的要求。字形设计本身未做任何改动，原作者版权声明与许可声明完整保留在字体文件内。
+
+------------------------------------------------
+1. 黑体（系统字体，未内置）
+   实际使用手机系统自带无衬线中文字体（如思源黑体、HarmonyOS Sans、
+   小米兰亭等），不随安装包分发，不涉及授权问题。
+
+2. 楷体 —— 别名 XZKai
+   原名：霞鹜文楷 LXGW WenKai
+   版权：Copyright 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai),
+         原字体声明保留字体名（Reserved Font Name）。
+         本应用已按 OFL 要求改用自有名称 XZKai，未使用其保留名。
+   许可：SIL Open Font License 1.1
+   附注：设置面板界面另用同源字体子集（别名 XZKaiUI，文件 panel-kai.ttf），
+         仅含界面用字与 GB2312 一级常用字，授权同上。
+
+3. 毛笔 —— 别名 XZBrush（默认发言字体）
+   原名：Ma Shan Zheng
+   版权：Copyright 2018 The MaShanZheng Project Authors
+         (https://github.com/googlefonts/mashanzheng)
+   许可：SIL Open Font License 1.1
+
+4. 快乐体 —— 别名 XZKuaiLe
+   原名：ZCOOL KuaiLe
+   版权：Copyright 2018 The ZCOOL KuaiLe Project Authors
+         (https://github.com/googlefonts/zcool-kuaile)
+   许可：SIL Open Font License 1.1
+
+5. 黄油体 —— 别名 XZHuangYou
+   原名：ZCOOL QingKe HuangYou
+   版权：Copyright 2018 The ZCOOL QingKe HuangYou Project Authors
+         (https://github.com/googlefonts/zcool-qingke-huangyou)
+   许可：SIL Open Font License 1.1
+
+6. 小薇 —— 别名 XZXiaoWei
+   原名：ZCOOL XiaoWei
+   版权：Copyright 2018 The ZCOOL XiaoWei Project Authors
+         (https://github.com/googlefonts/xiaowei)
+   许可：SIL Open Font License 1.1
+
+
+------------------------------------------------
+关于 OFL 1.1 的要点
+
+允许：免费用于商业与非商业用途；嵌入软件分发；修改与再发布；
+      以子集形式随产品分发。
+要求：保留原作者的版权声明与许可声明；修改版本不得使用原作者声明的
+      保留字体名；再分发时随附本许可全文。
+禁止：将字体文件本身作为商品单独售卖；使用原作者名义为产品背书。
+
+用户使用本应用内置字体生成的文字内容，版权归用户所有，不受字体授权限制。

@@ -1,0 +1,203 @@
+import Foundation
+
+/// OTA 探测：向服务器根 POST 协议协商，取回 websocket 地址 / token 或激活验证码。
+/// 对齐安卓 XzCore.ota / activate。
+final class OtaService {
+    static let shared = OtaService()
+    private let session = URLSession.shared
+    private init() {}
+
+    struct ProbeResult {
+        var wsUrl: String?
+        var token: String
+        var activationCode: String?
+        var challenge: String?
+        var error: String?
+    }
+
+    func probe(server: String, completion: @escaping (ProbeResult) -> Void) {
+        let raw = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else {
+            completion(ProbeResult(token: "", error: "地址无效")); return
+        }
+        var urlString = raw.hasPrefix("http") ? raw : "https://" + raw
+        if !urlString.hasSuffix("/") { urlString += "/" }
+        guard let u = URL(string: urlString) else {
+            completion(ProbeResult(token: "", error: "地址无效")); return
+        }
+
+        let body: [String: Any] = [
+            "protocol": ["client": [
+                "transport": ["websocket"],
+                "audio": ["format": ["opus"], "sample_rate": 16000, "channels": 1, "frame_duration": 60]
+            ]]
+        ]
+        var req = URLRequest(url: u)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("1", forHTTPHeaderField: "Activation-Version")
+        req.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "Device-Id")
+        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+        req.setValue("xiaozhi-ios/10.319", forHTTPHeaderField: "User-Agent")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        let task = session.dataTask(with: req) { data, _, err in
+            var res = ProbeResult(token: "", error: nil)
+            if let err = err { res.error = err.localizedDescription; completion(res); return }
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                res.error = "响应解析失败"; completion(res); return
+            }
+            if let w = json["websocket"] as? [String: Any] {
+                res.wsUrl = (w["url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                res.token = w["token"] as? String ?? ""
+            }
+            if let act = json["activation"] as? [String: Any] {
+                res.activationCode = (act["code"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                res.challenge = (act["challenge"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            if res.wsUrl == nil && res.activationCode == nil {
+                res.error = (json["message"] as? String) ?? (json["error"] as? String) ?? "无 websocket 地址"
+            }
+            DispatchQueue.main.async { completion(res) }
+        }
+        task.resume()
+    }
+
+    /// 轮询激活：200 已激活，202 仍等待，其余失败。
+    func activate(base: String, challenge: String, completion: @escaping (Bool, Int) -> Void) {
+        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        var b = trimmed.hasPrefix("http") ? trimmed : "https://" + trimmed
+        if b.hasSuffix("/") { b.removeLast() }
+        guard let url = URL(string: b + "/activate") else { completion(false, 0); return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("1", forHTTPHeaderField: "Activation-Version")
+        req.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "Device-Id")
+        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+        if !challenge.isEmpty { req.setValue(challenge, forHTTPHeaderField: "Challenge") }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [:])
+
+        let task = session.dataTask(with: req) { _, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            DispatchQueue.main.async { completion(err == nil && code == 200, code) }
+        }
+        task.resume()
+    }
+}
+
+// MARK: - 语音 WebSocket
+protocol VoiceSocketDelegate: AnyObject {
+    func socketDidOpen()
+    func socketDidClose(_ code: Int, reason: String)
+    func socketDidFail(_ message: String)
+    func socketText(_ frame: [String: Any])
+    func socketAudio(_ data: Data)
+}
+
+final class VoiceSocket {
+    weak var delegate: VoiceSocketDelegate?
+
+    private var task: URLSessionWebSocketTask?
+    private var session: URLSession?
+    private(set) var sessionId: String = ""
+    private var ready = false
+
+    private let sr = 16000
+    private let frameMs = 60
+
+    func connect(wsUrl: String, token: String) {
+        disconnect()
+        guard let url = URL(string: wsUrl) else {
+            delegate?.socketDidFail("websocket 地址无效"); return
+        }
+        var req = URLRequest(url: url)
+        req.setValue("1", forHTTPHeaderField: "Protocol-Version")
+        req.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "Device-Id")
+        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+
+        session = URLSession(configuration: .default)
+        task = session?.webSocketTask(with: req)
+        ready = false
+        task?.resume()
+        listen()
+    }
+
+    func disconnect() {
+        sessionId = ""
+        ready = false
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        session = nil
+    }
+
+    // MARK: 收发
+    private func listen() {
+        task?.receive { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let msg):
+                switch msg {
+                case .string(let text):
+                    self.handleText(text)
+                case .data(let data):
+                    self.delegate?.socketAudio(data)
+                @unknown default: break
+                }
+                self.listen()
+            case .failure(let err):
+                self.delegate?.socketDidFail(err.localizedDescription)
+            }
+        }
+    }
+
+    private func handleText(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let sid = json["session_id"] as? String, !sid.isEmpty { sessionId = sid }
+        delegate?.socketText(json)
+    }
+
+    // MARK: 上行帧
+    func sendHello() {
+        let hello: [String: Any] = [
+            "type": "hello", "version": 1, "transport": "websocket",
+            "response_mode": "auto", "features": ["mcp": true],
+            "audio_params": ["format": "opus", "sample_rate": sr,
+                             "channels": 1, "frame_duration": frameMs]
+        ]
+        sendJSON(hello)
+    }
+
+    /// mode: manual / auto / realtime
+    func sendListen(state: String, mode: String) {
+        var frame: [String: Any] = ["type": "listen", "state": state, "mode": mode]
+        if !sessionId.isEmpty { frame["session_id"] = sessionId }
+        sendJSON(frame)
+    }
+
+    func sendAbort() {
+        var frame: [String: Any] = ["type": "abort", "reason": "barge_in"]
+        if !sessionId.isEmpty { frame["session_id"] = sessionId }
+        sendJSON(frame)
+    }
+
+    func sendAudio(_ data: Data) {
+        guard let task = task else { return }
+        task.send(.data(data)) { [weak self] err in
+            if let err = err { self?.delegate?.socketDidFail(err.localizedDescription) }
+        }
+    }
+
+    private func sendJSON(_ json: [String: Any]) {
+        guard let task = task,
+              let data = try? JSONSerialization.data(withJSONObject: json),
+              let text = String(data: data, encoding: .utf8) else { return }
+        task.send(.string(text)) { [weak self] err in
+            if let err = err { self?.delegate?.socketDidFail(err.localizedDescription) }
+        }
+    }
+
+    func setReady(_ v: Bool) { ready = v }
+}

@@ -1,0 +1,83 @@
+import SwiftUI
+
+struct MainView: View {
+    @ObservedObject var model = AppModel.shared
+    @State private var showSettings = false
+    @State private var showAccount = false
+
+    var body: some View {
+        ZStack {
+            background
+            edgeGlow
+
+            VStack {
+                HStack {
+                    Button { showAccount = true } label: {
+                        Image(systemName: "person.crop.circle")
+                            .font(.system(size: 24))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    Spacer()
+                    Button { showSettings = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 22))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+
+                AvatarWebView(model: model)
+                    .padding(.horizontal, 8)
+
+                Spacer()
+
+                if !model.error.isEmpty {
+                    Text(model.error)
+                        .font(.footnote)
+                        .foregroundColor(.red.opacity(0.9))
+                        .padding(.horizontal, 20)
+                        .multilineTextAlignment(.center)
+                }
+
+                Text(model.caption)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 18)
+
+                MicButton(model: model)
+                    .padding(.bottom, 36)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 1.5) { showSettings = true }
+        .onAppear { model.start(server: AppModel.defaultOtaURL) }
+        .sheet(isPresented: $showSettings) { SettingsSheet(model: model) }
+        .sheet(isPresented: $showAccount) { AccountSheet(model: model) }
+    }
+
+    private var background: some View {
+        LinearGradient(
+            colors: [Color(red: 0.10, green: 0.10, blue: 0.16),
+                     Color(red: 0.16, green: 0.13, blue: 0.24)],
+            startPoint: .top, endPoint: .bottom
+        ).ignoresSafeArea()
+    }
+
+    private var edgeGlow: some View {
+        RoundedRectangle(cornerRadius: 28)
+            .stroke(model.lamp == .gray ? .clear : lampColor.opacity(0.55), lineWidth: 2)
+            .padding(10)
+            .ignoresSafeArea()
+    }
+
+    private var lampColor: Color {
+        switch model.lamp {
+        case .green: return Color(red: 0.30, green: 0.69, blue: 0.49)
+        case .pink:  return Color(red: 0.96, green: 0.55, blue: 0.69)
+        case .orange:return Color(red: 0.96, green: 0.65, blue: 0.14)
+        case .gray:  return .gray
+        }
+    }
+}

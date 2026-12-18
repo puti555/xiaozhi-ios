@@ -1,0 +1,29 @@
+name: XzDaoDao
+options:
+  bundleIdPrefix: com.xz.daodao
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+targets:
+  XzDaoDao:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    resources:
+      - path: Resources
+    info:
+      path: Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.xz.daodao
+        PRODUCT_NAME: 小智叨叨
+        MARKETING_VERSION: "10.319"
+        CURRENT_PROJECT_VERSION: "419"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_BITCODE: "NO"
+        # 未签名 Archive 出包由脚本在 xcodebuild 阶段注入 CODE_SIGNING_ALLOWED=NO
+    # 首版骨架未链接 Opus（PlaceholderCodec 直通）；接真实编解码时在此按手册 4.1 加回
+    # SPM 依赖（主选 opus-binary-xcframework，备选 Concentus）。
