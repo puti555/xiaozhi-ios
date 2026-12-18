@@ -1,0 +1,71 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链信息
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "runner: $RUNNER_ARCH"
+
+      - name: 装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 素材检查
+        run: |
+          set -e
+          miss=0
+          for f in Resources/Info.plist \
+                   Resources/avatar/index.html \
+                   Resources/avatar/speech.js \
+                   project.yml \
+                   scripts/build_ipa.sh; do
+            [ -f "$f" ] || { echo "缺少 $f"; miss=1; }
+          done
+          n=$(find Resources/avatar -type f | wc -l | tr -d ' ')
+          echo "形象素材 $n 个文件"
+          [ "$n" -ge 20 ] || { echo "形象素材不足，检查 Resources/avatar"; miss=1; }
+          if [ $miss -ne 0 ]; then
+            echo "::error::素材没进仓库，先把 Resources 整个目录提交上来"
+            exit 1
+          fi
+
+      - name: 编译并打未签名包
+        run: |
+          chmod +x scripts/build_ipa.sh
+          bash scripts/build_ipa.sh
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaozhi-ios-unsigned-${{ github.run_number }}
+          path: build/XzDaoDao-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 摘要
+        run: |
+          IPA=build/XzDaoDao-unsigned.ipa
+          echo "### 出包信息" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| 项 | 值 |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          echo "| 文件 | XzDaoDao-unsigned.ipa |" >> $GITHUB_STEP_SUMMARY
+          echo "| 大小 | $(du -h $IPA | cut -f1) |" >> $GITHUB_STEP_SUMMARY
+          echo "| sha256 | `$(shasum -a 256 $IPA | cut -d' ' -f1)` |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "语音是占位实现，包里能跑但多半不出声，接 Opus 后另说。" >> $GITHUB_STEP_SUMMARY
