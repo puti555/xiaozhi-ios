@@ -90,7 +90,7 @@ final class MqttVoiceLink {
             c.start(queue: self.queue)
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self, !self.udpReady, !self.manualClose else { return }
-                NSLog("XZ-MQTT TIMEOUT stage connack=%d", self.connackOK ? 1 : 0)
+                NSLog("XZ-MQTT TIMEOUT udpReady=%d", self.udpReady ? 1 : 0)
                 self.failLocked("服务器无响应（连接超时）")
             }
             self.timeoutWork = work
