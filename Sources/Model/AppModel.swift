@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
     private var keepalive: Timer?
+    private var activateTimer: Timer?
 
     private init() {
         socket.delegate = self
@@ -58,6 +59,7 @@ final class AppModel: ObservableObject {
     // MARK: - 会话入口
     /// 探测 OTA，取回地址后建连；server 为空走默认地址 / 本机缓存。
     func start(server: String) {
+        stopActivatePoll()
         let stored = PreferencesStore.shared.serverURL
         otaServer = server.isEmpty ? (stored.isEmpty ? Self.defaultOtaURL : stored) : server
         status = .connecting
@@ -80,13 +82,47 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 激活等待：轮询 /activate，200 后重连。
+    /// 未绑定：显示验证码，同时自己轮询 /activate（对齐官方固件流程）——
+    /// 官方固件在用户去控制台输验证码期间，每 3 秒 POST 一次 `<OTA>/activate`（带 Challenge 头），
+    /// 200 = 已激活，202 = 还没绑定。拿到 200 后再重新走一次 OTA，这次才会拿到可用的 websocket。
+    /// 不能跳 /activate 直接重问 OTA，服务端认账前 websocket 会被秒关。
     private func pendingActivation(code: String, challenge: String) {
         status = .reconnecting
         lamp = .orange
-        // 轮询由调用面板触发；此处仅记录验证码，等待用户在控制台绑定后点「我已绑定」重试。
         pendingCode = code
         error = ""
+        startActivatePoll()
+    }
+
+    private func startActivatePoll() {
+        activateTimer?.invalidate()
+        pollActivate(manual: false)
+        activateTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            self?.pollActivate(manual: false)
+        }
+    }
+
+    private func stopActivatePoll() {
+        activateTimer?.invalidate()
+        activateTimer = nil
+    }
+
+    private func pollActivate(manual: Bool) {
+        guard !pendingCode.isEmpty else { stopActivatePoll(); return }
+        OtaService.shared.activate(base: otaServer, challenge: activationChallenge) { [weak self] ok, http in
+            guard let self = self else { return }
+            NSLog("XZ-ACT ok=%d http=%d", ok ? 1 : 0, http)
+            if ok {
+                self.stopActivatePoll()
+                self.pendingCode = ""
+                self.activationChallenge = ""
+                self.error = ""
+                self.start(server: self.otaServer)
+            } else if manual {
+                // 没成也继续轮询，不打断
+                NSLog("XZ-ACT 还没绑定成功 http=%d", http)
+            }
+        }
     }
 
     /// 设置页里显示的一句话状态（不暴露内部枚举名）
@@ -100,16 +136,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 「已认领，重新连接」：官方客户端的做法是不额外调 /activate，
-    /// 直接在控制台认领后重新走 OTA —— 服务端这时就不再回 activation 块了。
+    /// 面板上的「我已输入验证码」：立刻问一次 /activate，成了就走 OTA 建连；
+    /// 还没成也不着急，后台每 3 秒自动再问。
     func retryActivate() {
-        pendingCode = ""
         error = ""
-        start(server: "")
+        pollActivate(manual: true)
     }
 
     func disconnect() {
         stopTimers()
+        stopActivatePoll()
         engine.stopMic()
         socket.disconnect()
         speaking = false
@@ -291,9 +327,10 @@ extension AppModel: VoiceSocketDelegate {
             self.stopTimers()
             self.speaking = false
             self.listening = false
+            guard self.status != .idle else { return }
             self.status = .reconnecting
             self.lamp = .orange
-            self.error = "断开 \(code) \(reason)"
+            self.error = "断开 \(code) \(reason.isEmpty ? "" : reason)"
         }
     }
 

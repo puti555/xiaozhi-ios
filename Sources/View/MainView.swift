@@ -63,7 +63,7 @@ struct MainView: View {
     /// 未绑定设备时的绑定码面板：官方服务器要求先在控制台认领设备，否则会话会被立即关闭
     private var bindPanel: some View {
         VStack(spacing: 8) {
-            Text("先在 xiaozhi.me 认领设备，输入下面的绑定码")
+            Text("到 xiaozhi.me 输入下面的绑定码，绑定好会自动连上")
                 .font(.footnote)
                 .foregroundColor(.white.opacity(0.75))
             Text(model.pendingCode)
@@ -73,7 +73,7 @@ struct MainView: View {
             Button {
                 model.retryActivate()
             } label: {
-                Text("已认领，重新连接")
+                Text("我已输入验证码 · 立即重连")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(.white)
                     .padding(.horizontal, 18)

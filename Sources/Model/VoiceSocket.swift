@@ -49,10 +49,16 @@ final class OtaService {
 
         let task = session.dataTask(with: req) { data, _, err in
             var res = ProbeResult(token: "", error: nil)
-            if let err = err { res.error = err.localizedDescription; completion(res); return }
+            if let err = err {
+                res.error = err.localizedDescription
+                DispatchQueue.main.async { completion(res) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                res.error = "响应解析失败"; completion(res); return
+                res.error = "响应解析失败"
+                DispatchQueue.main.async { completion(res) }
+                return
             }
             if let w = json["websocket"] as? [String: Any] {
                 res.wsUrl = (w["url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -101,73 +107,61 @@ protocol VoiceSocketDelegate: AnyObject {
     func socketAudio(_ data: Data)
 }
 
-final class VoiceSocket {
+/// 用 URLSessionWebSocketDelegate 的 didOpenWithProtocol 判握手完成（唯一可靠信号）。
+/// 旧写法靠 sendPing 轮询猜连接好了没有——握手没完时 sendPing 会直接回
+/// NSPOSIXErrorDomain 57「Socket 未连接」，这个错还会串到界面上。
+final class VoiceSocket: NSObject {
     weak var delegate: VoiceSocketDelegate?
 
     private var task: URLSessionWebSocketTask?
     private var session: URLSession?
     private(set) var sessionId: String = ""
     private var ready = false
+    private var manualClose = false
 
     private let sr = 16000
     private let frameMs = 60
-
-    private var connectTag = ""
 
     func connect(wsUrl: String, token: String) {
         disconnect()
         guard let url = URL(string: wsUrl) else {
             delegate?.socketDidFail("websocket 地址无效"); return
         }
+        manualClose = false
         var req = URLRequest(url: url)
         req.setValue("1", forHTTPHeaderField: "Protocol-Version")
         req.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "Device-Id")
         req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
 
-        connectTag = wsUrl
-        session = URLSession(configuration: .default)
-        task = session?.webSocketTask(with: req)
+        let cfg = URLSessionConfiguration.default
+        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        let t = s.webSocketTask(with: req)
+        session = s
+        task = t
         ready = false
-        task?.resume()
-        // URLSessionWebSocketTask 没有 open 回调，靠 sendPing 探活确认握手完成；
-        // 确认成功前绝不能 send，否则直接抛 "Socket未连接"。
-        detectOpen(tag: connectTag, attempt: 0)
-        listen()
-    }
-
-    private func detectOpen(tag: String, attempt: Int) {
-        guard tag == connectTag, let task = task else { return }
-        task.sendPing { [weak self] err in
-            guard let self = self, tag == self.connectTag else { return }
-            if err == nil {
-                self.ready = true
-                NSLog("XZ-WS OPEN %@", tag)
-                self.delegate?.socketDidOpen()
-            } else if attempt < 40 {
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) {
-                    self.detectOpen(tag: tag, attempt: attempt + 1)
-                }
-            } else {
-                let msg = err?.localizedDescription ?? "unknown"
-                NSLog("XZ-WS FAIL ping %@ %@", tag, msg)
-                self.delegate?.socketDidFail("连接超时（\(msg)）")
-            }
-        }
+        sessionId = ""
+        t.resume()
+        listen(t)
+        NSLog("XZ-WS CONNECT %@", wsUrl)
     }
 
     func disconnect() {
+        manualClose = true
         sessionId = ""
         ready = false
-        task?.cancel(with: .goingAway, reason: nil)
+        let t = task
         task = nil
+        t?.cancel(with: .goingAway, reason: nil)
+        let s = session
         session = nil
+        s?.invalidateAndCancel()
     }
 
     // MARK: 收发
-    private func listen() {
-        task?.receive { [weak self] result in
-            guard let self = self else { return }
+    private func listen(_ t: URLSessionWebSocketTask) {
+        t.receive { [weak self] result in
+            guard let self = self, t === self.task else { return }
             switch result {
             case .success(let msg):
                 switch msg {
@@ -177,10 +171,10 @@ final class VoiceSocket {
                     self.delegate?.socketAudio(data)
                 @unknown default: break
                 }
-                self.listen()
+                self.listen(t)
             case .failure(let err):
+                // 真正的原因由 didCompleteWithError 统一报
                 NSLog("XZ-WS RECVFAIL %@", err.localizedDescription)
-                self.delegate?.socketDidFail(err.localizedDescription)
             }
         }
     }
@@ -234,4 +228,32 @@ final class VoiceSocket {
     }
 
     func setReady(_ v: Bool) { ready = v }
+}
+
+extension VoiceSocket: URLSessionWebSocketDelegate {
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didOpenWithProtocol protocol: String?) {
+        guard webSocketTask === task else { return }
+        ready = true
+        NSLog("XZ-WS OPEN %@", `protocol` ?? "-")
+        delegate?.socketDidOpen()
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        guard webSocketTask === task else { return }
+        ready = false
+        let r = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        NSLog("XZ-WS CLOSE code=%d reason=%@", closeCode.rawValue, r)
+        delegate?.socketDidClose(closeCode.rawValue, reason: r)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard task === self.task else { return }
+        guard let error = error else { return }
+        ready = false
+        let ns = error as NSError
+        NSLog("XZ-WS COMPLETE %@ %d %@", ns.domain, ns.code, ns.localizedDescription)
+        if !manualClose { delegate?.socketDidFail(ns.localizedDescription) }
+    }
 }
