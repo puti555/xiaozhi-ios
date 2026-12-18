@@ -149,8 +149,9 @@ final class VoiceSocket {
                     self.detectOpen(tag: tag, attempt: attempt + 1)
                 }
             } else {
-                NSLog("XZ-WS FAIL ping %@ %@", tag, err.localizedDescription)
-                self.delegate?.socketDidFail("连接超时（\(err.localizedDescription)）")
+                let msg = err?.localizedDescription ?? "unknown"
+                NSLog("XZ-WS FAIL ping %@ %@", tag, msg)
+                self.delegate?.socketDidFail("连接超时（\(msg)）")
             }
         }
     }
