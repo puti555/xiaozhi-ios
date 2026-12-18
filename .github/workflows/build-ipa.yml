@@ -60,8 +60,15 @@ jobs:
           APP=$(find build-sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
           echo "APP=$APP"
           [ -n "$APP" ] || { echo "::error::没有产出模拟器 .app"; exit 1; }
-          UDID=$(xcrun simctl list devices available | grep -o "iPhone 1[5-9][^(]*(\S\{36\}" | head -1 | grep -o "\S\{36\}")
-          [ -n "$UDID" ] || UDID=$(xcrun simctl list devices available | grep -o "iPhone [^(]*(\S\{36\}" | head -1 | grep -o "\S\{36\}")
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          for rt,devs in sorted(d.items()):
+              if 'iOS-' not in rt: continue
+              for x in devs:
+                  if x.get('isAvailable') and 'iPhone' in x['name']:
+                      print(x['udid']); sys.exit(0)
+          ")
           echo "模拟器 $UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b || true
