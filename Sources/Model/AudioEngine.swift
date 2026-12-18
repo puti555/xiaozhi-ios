@@ -139,7 +139,7 @@ final class AudioEngine {
     }
 
     private static func makePcmBuffer(pcm: Data, sampleRate: Int) -> AVAudioPCMBuffer? {
-        guard let format = AVAudioFormat(commonFormat: .int16,
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                         sampleRate: Double(sampleRate),
                                         channels: 1, interleaved: false) else { return nil }
         let frameCount = AVAudioFrameCount(pcm.count / MemoryLayout<Int16>.size)
