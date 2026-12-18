@@ -62,7 +62,7 @@ jobs:
           RunLoop.main.run(until: Date().addingTimeInterval(10))
           print("SWIFT_DONE")
           EOF
-          swiftc -o probe probe.swift 2>&1 | tail -5
-          ./probe || true
+          swiftc -o probe_bin probe.swift 2>&1 | tail -5
+          ./probe_bin || true
           echo "---- server log ----"
           cat srv.log || true
