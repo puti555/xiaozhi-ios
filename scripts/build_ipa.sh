@@ -9,7 +9,7 @@ cd "$ROOT"
 
 SCHEME="XzDaoDao"
 ARCHIVE="build/${SCHEME}.xcarchive"
-APP="build/${SCHEME}.xcarchive/Products/Applications/${SCHEME}.app"
+APP=""   # Archive 里的 .app 名字随 PRODUCT_NAME（这里是中文），稍后动态找
 IPA="build/XzDaoDao-unsigned.ipa"
 
 echo "==> 1/5 检查工具链"
@@ -37,7 +37,9 @@ xcodebuild archive \
   SWIFT_COMPILATION_MODE=wholemodule \
   ENABLE_BITCODE=NO
 
-if [ ! -d "$APP" ]; then
+APP=$(find "$ARCHIVE/Products/Applications" -maxdepth 1 -name "*.app" -print -quit)
+
+if [ -z "$APP" ] || [ ! -d "$APP" ]; then
   echo "Archive 产物缺失：$APP"; exit 1
 fi
 
