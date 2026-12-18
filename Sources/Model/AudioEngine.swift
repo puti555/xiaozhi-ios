@@ -111,7 +111,7 @@ final class AudioEngine {
         micOutFormat = target
         pending.removeAll()
         var frames: [Data] = []
-        let codecRef = codec
+        let codecRef = codec ?? OpusCodec()
         for blk in 0..<10 {                       // 10 × 4800 = 1 秒 48k
             guard let buf = AVAudioPCMBuffer(pcmFormat: hw, frameCapacity: 4800) else { return "FAIL:buffer" }
             buf.frameLength = 4800

@@ -7,6 +7,13 @@ struct XzDaoDaoApp: App {
         if ProcessInfo.processInfo.environment["XZ_SELFTEST"] == "1" {
             NSLog("OPUS-SELFTEST %@", OpusCodec.selfTest())
             NSLog("UPLINK-SELFTEST %@", AudioEngine().selfTestUplink())
+            // 心跳：CI 用它判断"活满 15 秒没闪退"，比 launchctl 取名可靠
+            var beat = 0
+            Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { t in
+                beat += 1
+                NSLog("XZ-ALIVE %d", beat)
+                if beat > 20 { t.invalidate() }
+            }
         }
         // 开机自助恢复：按设备标识反查已绑卡密与权益并集。
         CloudClient.shared.redeemVerify(action: "probe", code: "", name: "") { res in
