@@ -100,13 +100,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 「已认领，重新连接」：官方客户端的做法是不额外调 /activate，
+    /// 直接在控制台认领后重新走 OTA —— 服务端这时就不再回 activation 块了。
     func retryActivate() {
-        OtaService.shared.activate(base: otaServer, challenge: activationChallenge) { [weak self] ok, code in
-            guard let self = self else { return }
-            NSLog("XZ-ACT ok=%d http=%d", ok ? 1 : 0, code)
-            if ok { self.pendingCode = ""; self.start(server: self.otaServer) }
-            else { self.error = "还没绑定成功，去 xiaozhi.me 输入验证码后再点一次" }
-        }
+        pendingCode = ""
+        error = ""
+        start(server: "")
     }
 
     func disconnect() {
