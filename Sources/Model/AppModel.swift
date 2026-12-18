@@ -20,6 +20,10 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     private let socket = VoiceSocket()
+    /// 官方现役通道：MQTT 信令 + UDP 加密语音（WebSocket 通道已被官方停用，回落用）。
+    private let mqtt = MqttVoiceLink()
+    private var usingMqtt = false
+    private var selftestTimer: Timer?
     /// 真 Opus 编解码；包没链好时退回占位实现，至少不崩。
     private let codec: AudioCodec = (OpusCodec() as AudioCodec?) ?? PlaceholderCodec()
     private let engine = AudioEngine()
@@ -49,6 +53,7 @@ final class AppModel: ObservableObject {
 
     private init() {
         socket.delegate = self
+        mqtt.delegate = self
         engine.attach(codec: codec)
         engine.onBargeIn = { [weak self] in
             DispatchQueue.main.async { self?.handleBargeIn() }
@@ -66,12 +71,17 @@ final class AppModel: ObservableObject {
         lamp = .orange
         OtaService.shared.probe(server: otaServer) { [weak self] res in
             guard let self = self else { return }
-            NSLog("XZ-OTA ws=%@ act=%@ err=%@", res.wsUrl ?? "-", res.activationCode ?? "-", res.error ?? "-")
+            NSLog("XZ-OTA ws=%@ mqtt=%@ act=%@ err=%@", res.wsUrl ?? "-", res.mqtt != nil ? "yes" : "-", res.activationCode ?? "-", res.error ?? "-")
             if let code = res.activationCode, !code.isEmpty {
-                // 未绑定设备：服务端只回验证码，直接连 websocket 会被立刻关闭。
+                // 未绑定设备：服务端只回验证码，直接连会被立刻关闭。
                 self.activationChallenge = res.challenge ?? ""
                 self.pendingActivation(code: code, challenge: res.challenge ?? "")
+            } else if let mq = res.mqtt {
+                // 服务器同时下发 mqtt 与 websocket 时优先 MQTT（官方固件同样如此）
+                self.usingMqtt = true
+                self.mqtt.connect(cfg: mq)
             } else if let ws = res.wsUrl, !ws.isEmpty {
+                self.usingMqtt = false
                 self.sessionToken = res.token
                 self.socket.connect(wsUrl: ws, token: res.token)
             } else {
@@ -148,6 +158,8 @@ final class AppModel: ObservableObject {
         stopActivatePoll()
         engine.stopMic()
         socket.disconnect()
+        mqtt.disconnect()
+        selftestTimer?.invalidate(); selftestTimer = nil
         speaking = false
         listening = false
         status = .idle
@@ -158,7 +170,7 @@ final class AppModel: ObservableObject {
     /// 轻点：打断 / 开始听；未连上顺手拉起连接。
     func tapMic() {
         if status == .online {
-            socket.sendAbort()
+            sendAbort()
             toggleListen()
         } else {
             start(server: otaServer)
@@ -180,16 +192,27 @@ final class AppModel: ObservableObject {
     /// 按住约 2s：强制重连。
     func forceReconnect() {
         socket.disconnect()
+        mqtt.disconnect()
         start(server: otaServer)
     }
 
     private func toggleListen() {
         listening.toggle()
-        if listening {
-            socket.sendListen(state: "start", mode: mode.rawValue)
-        } else {
-            socket.sendListen(state: "stop", mode: mode.rawValue)
-        }
+        sendListen(listening ? "start" : "stop")
+    }
+
+    // MARK: - 通道分发（MQTT 优先，WebSocket 回落）
+    private func sendListen(_ state: String) {
+        if usingMqtt { mqtt.sendListen(state: state, mode: mode.rawValue) }
+        else { socket.sendListen(state: state, mode: mode.rawValue) }
+    }
+
+    private func sendAbort() {
+        if usingMqtt { mqtt.sendAbort() } else { socket.sendAbort() }
+    }
+
+    private func sendAudio(_ opus: Data) {
+        if usingMqtt { mqtt.sendAudio(opus) } else { socket.sendAudio(opus) }
     }
 
     // MARK: - 帧处理
@@ -197,12 +220,21 @@ final class AppModel: ObservableObject {
         let type = f["type"] as? String ?? ""
         switch type {
         case "hello":
-            socket.setReady(true)
+            if !usingMqtt { socket.setReady(true) }
             if let ap = f["audio_params"] as? [String: Any],
                let sr = ap["sample_rate"] as? Int { downlinkSR = sr }
             status = .online
+            pendingCode = ""
+            error = ""
             lamp = .pink
-            startMicCapture()
+            // 连上即进入聆听（auto 由服务端 VAD 断句），对齐安卓 onStatus → startListeningAuto
+            listening = true
+            sendListen("start")
+            if ProcessInfo.processInfo.environment["XZ_SELFTEST"] == "1" {
+                startSelftestFeedIfNeeded()
+            } else {
+                startMicCapture()
+            }
             startTimers()
         case "goodbye":
             engine.stopMic()
@@ -236,6 +268,11 @@ final class AppModel: ObservableObject {
         case "stop":
             speaking = false
             lamp = status == .paused ? .gray : .pink
+            // 这一轮答完接着听下一句（对齐安卓 onSpeaking(false) → startListeningAuto）
+            if status == .online && mode == .auto && !listening {
+                listening = true
+                sendListen("start")
+            }
         default: break
         }
     }
@@ -243,10 +280,10 @@ final class AppModel: ObservableObject {
     /// 打断小智回复：上行 abort，停播放，切到聆听。
     private func handleBargeIn() {
         guard status == .online, speaking else { return }
-        socket.sendAbort()
+        sendAbort()
         speaking = false
         listening = true
-        socket.sendListen(state: "start", mode: mode.rawValue)
+        sendListen("start")
         lamp = .pink
     }
 
@@ -255,7 +292,7 @@ final class AppModel: ObservableObject {
         do {
             try engine.startMic { [weak self] pcm in
                 guard let self = self, let opus = self.codec.encode(pcm: pcm) else { return }
-                self.socket.sendAudio(opus)
+                self.sendAudio(opus)
             }
         } catch {
             self.error = "麦克风启动失败：\(error.localizedDescription)"
@@ -282,13 +319,47 @@ final class AppModel: ObservableObject {
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 63, repeats: false) { [weak self] _ in
             guard let self = self, !self.speaking else { return }
-            self.socket.sendListen(state: "start", mode: self.mode.rawValue)
+            self.sendListen("start")
         }
     }
 
     private func kickKeepalive() {
         if status == .online {
-            socket.sendListen(state: "start", mode: mode.rawValue)
+            sendListen("start")
+        }
+    }
+
+    /// CI 自检：把打包的测试语音（Resources/selftest_opus.bin，每帧 2 字节大端长度 + Opus）
+    /// 按 60ms 一帧走真实 UDP 通道上行，验证「加密上行 → 服务端识别 → 下行解密」全链路。
+    private func startSelftestFeedIfNeeded() {
+        guard usingMqtt else { return }
+        guard let url = Bundle.main.url(forResource: "selftest_opus", withExtension: "bin"),
+              let raw = try? Data(contentsOf: url) else {
+            NSLog("XZ-SELFTEST MISSING selftest_opus.bin")
+            return
+        }
+        var frames: [Data] = []
+        let b = [UInt8](raw)
+        var i = 0
+        while i + 2 <= b.count {
+            let n = (Int(b[i]) << 8) | Int(b[i + 1])
+            i += 2
+            if i + n > b.count { break }
+            frames.append(Data(b[i..<(i + n)]))
+            i += n
+        }
+        NSLog("XZ-SELFTEST FEED frames=%d", frames.count)
+        var idx = 0
+        selftestTimer?.invalidate()
+        selftestTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            if idx >= frames.count {
+                t.invalidate()
+                NSLog("XZ-SELFTEST FEED DONE")
+                return
+            }
+            self.sendAudio(frames[idx])
+            idx += 1
         }
     }
 
@@ -318,7 +389,7 @@ extension AppModel: VoiceSocketDelegate {
             self.status = .online
             self.pendingCode = ""
             self.error = ""
-            self.socket.sendHello()
+            if !self.usingMqtt { self.socket.sendHello() }   // MQTT 通道自己发 hello
         }
     }
 

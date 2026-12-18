@@ -12,6 +12,7 @@ final class OtaService {
         var token: String
         var activationCode: String?
         var challenge: String?
+        var mqtt: MqttConfig?
         var error: String?
     }
 
@@ -68,8 +69,21 @@ final class OtaService {
                 res.activationCode = (act["code"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 res.challenge = (act["challenge"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             }
-            if res.wsUrl == nil && res.activationCode == nil {
-                res.error = (json["message"] as? String) ?? (json["error"] as? String) ?? "无 websocket 地址"
+            // 官方新通道：mqtt 块（endpoint/client_id/username/password/publish_topic）。
+            // 服务器同时给 mqtt 与 websocket 时优先走 MQTT（websocket 通道已停用）。
+            if let m = json["mqtt"] as? [String: Any],
+               let ep = m["endpoint"] as? String, !ep.isEmpty,
+               let cid = m["client_id"] as? String, !cid.isEmpty {
+                res.mqtt = MqttConfig(
+                    endpoint: ep,
+                    clientId: cid,
+                    username: m["username"] as? String ?? "",
+                    password: m["password"] as? String ?? "",
+                    publishTopic: (m["publish_topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "device-server"
+                )
+            }
+            if res.wsUrl == nil && res.activationCode == nil && res.mqtt == nil {
+                res.error = (json["message"] as? String) ?? (json["error"] as? String) ?? "服务器没下发可用通道"
             }
             DispatchQueue.main.async { completion(res) }
         }

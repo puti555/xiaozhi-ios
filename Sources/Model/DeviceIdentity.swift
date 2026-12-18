@@ -11,7 +11,12 @@ final class DeviceIdentity {
     private let kDeviceId = "idvMac"
     private let kClientId = "clientId"
 
-    private init() {}
+    private init() {
+        // CI 自检：允许用已绑定测试设备的标识覆盖（只在设置了环境变量时生效）
+        let env = ProcessInfo.processInfo.environment
+        if let v = env["XZ_TEST_DEVICE_ID"], !v.isEmpty { ud.set(v, forKey: kDeviceId) }
+        if let v = env["XZ_TEST_CLIENT_ID"], !v.isEmpty { ud.set(v, forKey: kClientId) }
+    }
 
     /// 形如 "02:1A:3C:5E:7F:9B"
     var deviceId: String {

@@ -75,8 +75,11 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
           # 用 --console-pty 挂住 stdout/stderr，崩了能直接看到 Swift 致命错误
-          (SIMCTL_CHILD_XZ_SELFTEST=1 xcrun simctl launch --console-pty "$UDID" com.xz.daodao > run.log 2>&1 &) || true
-          sleep 15
+          (SIMCTL_CHILD_XZ_SELFTEST=1 \
+           SIMCTL_CHILD_XZ_TEST_DEVICE_ID="02:A1:B2:C3:F0:9C" \
+           SIMCTL_CHILD_XZ_TEST_CLIENT_ID="9fcd3e0f-01f3-4b88-a5f0-d0b78debc876" \
+           xcrun simctl launch --console-pty "$UDID" com.xz.daodao > run.log 2>&1 &) || true
+          sleep 32
           echo "---- 运行输出 ----"; tail -40 run.log || true
           echo "---- launchctl ----"; xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -i "daodao\|小智" || echo "(进程不在)"
           xcrun simctl io "$UDID" screenshot sim-home.png || true
@@ -92,6 +95,18 @@ jobs:
             && echo "✅ 采集→重采样→切帧→Opus 上行链路跑通了" \
             || { echo "::error::上行音频链路自检没过"; }
           xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "SELFTEST"' 2>/dev/null | grep -o "SELFTEST.*" | tail -4 || true
+          echo "=== MQTT+UDP 真链路自检（用已绑定测试设备直连官方服务器） ==="
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-MQTT" OR eventMessage CONTAINS "XZ-UDP" OR eventMessage CONTAINS "XZ-OTA"' 2>/dev/null | grep -o "XZ-[^"]*" | grep -v "^XZ-ALIVE" | tail -30 || true
+          echo "---- 服务端回帧（stt/tts/llm） ----"
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-MQTT FRAME"' 2>/dev/null | grep -o "XZ-MQTT FRAME [^"]*" | tail -12 || true
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-MQTT HELLO"' 2>/dev/null | grep -q "XZ-MQTT HELLO" \
+            && echo "✅ MQTT 连上并收到 server hello" || { echo "::error::MQTT 握手没通过"; }
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-UDP READY"' 2>/dev/null | grep -q "XZ-UDP READY" \
+            && echo "✅ UDP 语音通道已就绪" || { echo "::error::UDP 通道没起来"; }
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-MQTT FRAME"' 2>/dev/null | grep -q '"type":"stt"' \
+            && echo "✅ 自检语音上行被服务端识别（stt 回来了）" || { echo "::warning::stt 还没回来（语音上行可能没识别，下面看日志）"; }
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "XZ-UDP RX"' 2>/dev/null | grep -q "XZ-UDP RX" \
+            && echo "✅ 下行加密语音包已解密收到" || { echo "::warning::没收到下行语音包"; }
           ALIVE=$(xcrun simctl spawn "$UDID" log show --last 1m --predicate 'eventMessage CONTAINS "XZ-ALIVE"' 2>/dev/null | grep -o "XZ-ALIVE [0-9]*" | tail -1 | awk '{print $2}')
           echo "最新心跳 XZ-ALIVE=${ALIVE} ，每 2 秒一次，>=4 说明活过 8 秒以上"
           if [ -n "$ALIVE" ] && [ "$ALIVE" -ge 4 ]; then
