@@ -74,8 +74,11 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
-          SIMCTL_CHILD_XZ_SELFTEST=1 xcrun simctl launch "$UDID" com.xz.daodao || echo "launch 返回非零"
+          # 用 --console-pty 挂住 stdout/stderr，崩了能直接看到 Swift 致命错误
+          (SIMCTL_CHILD_XZ_SELFTEST=1 xcrun simctl launch --console-pty "$UDID" com.xz.daodao > run.log 2>&1 &) || true
           sleep 15
+          echo "---- 运行输出 ----"; tail -40 run.log || true
+          echo "---- launchctl ----"; xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -i "daodao\|小智" || echo "(进程不在)"
           xcrun simctl io "$UDID" screenshot sim-home.png || true
           ls -l sim-home.png || true
           echo "=== Opus 编解码自检 ==="
