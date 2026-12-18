@@ -96,7 +96,7 @@ jobs:
             || { echo "::error::上行音频链路自检没过"; }
           xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "SELFTEST"' 2>/dev/null | grep -o "SELFTEST.*" | tail -4 || true
           echo "=== MQTT+UDP 真链路自检（用已绑定测试设备直连官方服务器） ==="
-          LOGS=$(xcrun simctl spawn "$UDID" log show --last 3m --predicate 'eventMessage CONTAINS "XZ-"' 2>/dev/null | grep -oE 'XZ-[^"]*' || true)
+          LOGS=$(xcrun simctl spawn "$UDID" log show --last 3m --predicate 'eventMessage CONTAINS "XZ-"' 2>/dev/null | grep -oE 'XZ-.*' | cut -c1-240 || true)
           printf '%s\n' "$LOGS" | grep -E 'XZ-(OTA|MQTT|UDP|AUDIO|PLAY|SELFTEST)' | grep -v 'XZ-ALIVE' | cut -c1-170 | tail -40 || true
           echo "---- 服务端回帧（stt/tts/llm） ----"
           printf '%s\n' "$LOGS" | grep -E 'XZ-MQTT FRAME' | cut -c1-170 | tail -12 || true
