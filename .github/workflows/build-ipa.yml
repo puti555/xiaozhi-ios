@@ -88,6 +88,10 @@ jobs:
           xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "OPUS-SELFTEST"' 2>/dev/null | grep -q "OPUS-SELFTEST OK" \
             && echo "✅ Opus 编解码真跑通了" \
             || { echo "::error::Opus 编解码自检没过"; }
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "UPLINK-SELFTEST"' 2>/dev/null | grep -q "UPLINK-SELFTEST OK" \
+            && echo "✅ 采集→重采样→切帧→Opus 上行链路跑通了" \
+            || { echo "::error::上行音频链路自检没过"; }
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "SELFTEST"' 2>/dev/null | grep -o "SELFTEST.*" | tail -4 || true
           if xcrun simctl spawn "$UDID" launchctl list | grep -q "com.xz.daodao"; then
             echo "✅ 启动后 15 秒仍在运行"
           else

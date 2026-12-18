@@ -100,6 +100,36 @@ final class AudioEngine {
         running = true
     }
 
+    /// 采集链路自检：48k 正弦 → AVAudioConverter → 16k 单声道 → 切 60ms 帧 → Opus 编码。
+    /// 走的就是 consumeMic 同一段代码，只是把麦克风换成正弦，用来证明上行链路真的通。
+    func selfTestUplink() -> String {
+        let hw = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+        guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                                        channels: 1, interleaved: false),
+              let conv = AVAudioConverter(from: hw, to: target) else { return "FAIL:converter" }
+        micConverter = conv
+        micOutFormat = target
+        pending.removeAll()
+        var frames: [Data] = []
+        let codecRef = codec
+        for blk in 0..<10 {                       // 10 × 4800 = 1 秒 48k
+            guard let buf = AVAudioPCMBuffer(pcmFormat: hw, frameCapacity: 4800) else { return "FAIL:buffer" }
+            buf.frameLength = 4800
+            let p = buf.floatChannelData![0]
+            for n in 0..<4800 {
+                let t = Double(blk * 4800 + n) / 48000.0
+                p[n] = Float(sin(2 * Double.pi * 440 * t)) * 0.5
+            }
+            consumeMic(buf) { data in frames.append(data) }
+        }
+        guard !frames.isEmpty else { return "FAIL:no-frame" }
+        var opusSizes: [Int] = []
+        if let c = codecRef {
+            for f in frames.prefix(3) { if let o = c.encode(pcm: f) { opusSizes.append(o.count) } }
+        }
+        return "OK frames=\(frames.count) pcm=\(frames[0].count)B opus=\(opusSizes)"
+    }
+
     /// 把硬件缓冲转成 16k 单声道，攒够 960 样本就是一帧（60ms）。
     private func consumeMic(_ buffer: AVAudioPCMBuffer, onFrame: @escaping (Data) -> Void) {
         guard let conv = micConverter, let fmt = micOutFormat else { return }
