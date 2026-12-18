@@ -40,7 +40,10 @@ struct AvatarWebView: UIViewRepresentable {
         }
 
         private func quote(_ s: String) -> String {
-            if let d = try? JSONSerialization.data(withJSONObject: s),
+            // 必须用 JSONEncoder：JSONSerialization 不接受字符串这种"顶层标量"，
+            // 会直接抛 NSInvalidArgumentException（Swift 的 try? 拦不住 Objective-C 异常），
+            // 表现就是 App 一打开就闪退。这里返回带引号的 JSON 字面量。
+            if let d = try? JSONEncoder().encode(s),
                let str = String(data: d, encoding: .utf8) { return str }
             return "\"\""
         }
