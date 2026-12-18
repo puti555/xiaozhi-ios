@@ -458,7 +458,7 @@ final class MqttVoiceLink {
                 CCCryptorCreateWithMode(CCOperation(kCCEncrypt), CCMode(kCCModeCTR),
                                         CCAlgorithm(kCCAlgorithmAES), CCPadding(ccNoPadding),
                                         ivPtr.baseAddress, keyPtr.baseAddress, key.count,
-                                        nil, 0, 0, kCCModeOptionCTR_BE, &cryptor)
+                                        nil, 0, 0, CCModeOptions(kCCModeOptionCTR_BE), &cryptor)
             }
         }
         guard st == kCCSuccess, let cr = cryptor else { return nil }
