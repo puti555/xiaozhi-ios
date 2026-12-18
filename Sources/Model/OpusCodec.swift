@@ -53,10 +53,10 @@ final class OpusCodec: AudioCodec {
             }
         }
         var out = [UInt8](repeating: 0, count: outCapacity)
-        let written = samples.withUnsafeBufferPointer { src in
+        let written: Int32 = samples.withUnsafeBufferPointer { src in
             out.withUnsafeMutableBufferPointer { dst in
-                opus_encode(enc, src.baseAddress, Int32(Self.frameSamples),
-                            dst.baseAddress, Int32(outCapacity))
+                guard let sp = src.baseAddress, let dp = dst.baseAddress else { return -1 }
+                return opus_encode(enc, sp, Int32(Self.frameSamples), dp, Int32(outCapacity))
             }
         }
         guard written > 0 else { return nil }
@@ -79,8 +79,9 @@ final class OpusCodec: AudioCodec {
         var pcmOut = [Int16](repeating: 0, count: maxSamples)
         let got: Int32 = packet.withUnsafeBytes { raw in
             pcmOut.withUnsafeMutableBufferPointer { dst in
-                opus_decode(dec, raw.bindMemory(to: UInt8.self).baseAddress,
-                            Int32(packet.count), dst.baseAddress, Int32(maxSamples), 0)
+                guard let ip = raw.bindMemory(to: UInt8.self).baseAddress,
+                      let op = dst.baseAddress else { return -1 }
+                return opus_decode(dec, ip, Int32(packet.count), op, Int32(maxSamples), 0)
             }
         }
         guard got > 0 else { return nil }
