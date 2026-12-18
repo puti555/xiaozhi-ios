@@ -19,13 +19,13 @@ if ! command -v xcodegen >/dev/null 2>&1; then
 fi
 xcodegen --version
 
-echo "==> 2/5 生成 Xcode 工程"
+echo "==> 2/6 编译 libopus 静态库"
+bash scripts/build_opus.sh
+
+echo "==> 3/6 生成 Xcode 工程"
 xcodegen generate
 
-echo "==> 3/5 解析 SPM 依赖（首版骨架无包，接 Opus 后在此解析）"
-xcodebuild -resolvePackageDependencies -scheme "$SCHEME" || true
-
-echo "==> 4/5 编译未签名 Archive"
+echo "==> 4/6 编译未签名 Archive"
 rm -rf build
 xcodebuild archive \
   -scheme "$SCHEME" \
@@ -43,13 +43,13 @@ if [ -z "$APP" ] || [ ! -d "$APP" ]; then
   echo "Archive 产物缺失：$APP"; exit 1
 fi
 
-echo "==> 5/5 打包未签名 IPA"
+echo "==> 5/6 打包未签名 IPA"
 rm -rf build/Payload
 mkdir -p build/Payload
 cp -R "$APP" build/Payload/
 ( cd build && zip -qr "XzDaoDao-unsigned.ipa" Payload )
 
-echo "==> 完成"
+echo "==> 6/6 完成"
 ls -lh "$IPA"
 shasum -a 256 "$IPA"
 stat -f "fileSize: %z bytes" "$IPA"

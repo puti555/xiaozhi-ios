@@ -3,3 +3,4 @@ Payload/
 *.xcarchive
 *.ipa
 .DS_Store
+vendor/

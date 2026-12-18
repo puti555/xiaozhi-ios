@@ -52,6 +52,7 @@ jobs:
       - name: 模拟器启动自检（真装真起，起不来就报错）
         run: |
           set -euo pipefail
+          bash scripts/build_opus.sh
           xcodegen generate >/dev/null
           xcodebuild -project XzDaoDao.xcodeproj -scheme XzDaoDao \
             -configuration Debug -sdk iphonesimulator \

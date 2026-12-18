@@ -4,17 +4,10 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
-packages:
-  opus:
-    url: https://github.com/sbooth/opus-binary-xcframework
-    from: 0.3.0
 targets:
   XzDaoDao:
     type: application
     platform: iOS
-    dependencies:
-      - package: opus
-        product: opus
     sources:
       - path: Sources
       # 形象页要保持 avatar/ 目录结构（代码按 Bundle/avatar/index.html 读）
@@ -32,7 +25,10 @@ targets:
         INFOPLIST_FILE: Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: Sources/opus-bridge.h
-        HEADER_SEARCH_PATHS: $(SRCROOT)/Sources
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Sources $(SRCROOT)/vendor/opus-include"
+        # libopus 静态库：device / simulator 各一份，由 scripts/build_opus.sh 生成
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "$(SRCROOT)/vendor/libopus-ios.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(SRCROOT)/vendor/libopus-sim.a"
         PRODUCT_BUNDLE_IDENTIFIER: com.xz.daodao
         PRODUCT_NAME: 小智叨叨
         MARKETING_VERSION: "10.319"
