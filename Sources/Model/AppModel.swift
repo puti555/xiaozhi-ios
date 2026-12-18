@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Network
 
 /// 连接状态（对齐安卓）。
 enum ConnStatus: String {
@@ -50,6 +51,12 @@ final class AppModel: ObservableObject {
     private var watchdog: Timer?
     private var keepalive: Timer?
     private var activateTimer: Timer?
+    private var reconnectTimer: Timer?
+    private var reconnectAttempts = 0
+    private var startGen = 0
+    /// 用户主动断开后不再自动重连；start() 会清掉这个标记。
+    private var stopped = true
+    private let pathMonitor = NWPathMonitor()
 
     private init() {
         socket.delegate = self
@@ -59,21 +66,38 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self?.handleBargeIn() }
         }
         mode = PreferencesStore.shared.autoTalk ? .auto : .manual
+        // 网络从断网/WiFi 切换中恢复时，立刻补一次连接，不用用户手点。
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            DispatchQueue.main.async {
+                guard let self = self, !self.stopped, self.pendingCode.isEmpty,
+                      self.status == .reconnecting else { return }
+                NSLog("XZ-NET path satisfied, immediate reconnect")
+                self.reconnectTimer?.invalidate()
+                self.start(server: self.otaServer)
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
     }
 
     // MARK: - 会话入口
     /// 探测 OTA，取回地址后建连；server 为空走默认地址 / 本机缓存。
     func start(server: String) {
+        stopped = false
+        reconnectTimer?.invalidate()
         stopActivatePoll()
         let stored = PreferencesStore.shared.serverURL
         otaServer = server.isEmpty ? (stored.isEmpty ? Self.defaultOtaURL : stored) : server
         status = .connecting
         lamp = .orange
+        startGen += 1
+        let gen = startGen
         OtaService.shared.probe(server: otaServer) { [weak self] res in
-            guard let self = self else { return }
+            guard let self = self, gen == self.startGen else { return }
             NSLog("XZ-OTA ws=%@ mqtt=%@ act=%@ err=%@", res.wsUrl ?? "-", res.mqtt != nil ? "yes" : "-", res.activationCode ?? "-", res.error ?? "-")
             if let code = res.activationCode, !code.isEmpty {
                 // 未绑定设备：服务端只回验证码，直接连会被立刻关闭。
+                self.reconnectTimer?.invalidate()
                 self.activationChallenge = res.challenge ?? ""
                 self.pendingActivation(code: code, challenge: res.challenge ?? "")
             } else if let mq = res.mqtt {
@@ -85,10 +109,24 @@ final class AppModel: ObservableObject {
                 self.sessionToken = res.token
                 self.socket.connect(wsUrl: ws, token: res.token)
             } else {
-                self.status = .idle
-                self.lamp = .gray
-                self.error = res.error ?? "连接失败"
+                self.scheduleReconnect(detail: res.error ?? "连接失败")
             }
+        }
+    }
+
+    /// 指数退避自动重连：每次都重新 OTA（MQTT 密码会轮换），3s 起步封顶 20s。
+    private func scheduleReconnect(detail: String) {
+        guard !stopped, pendingCode.isEmpty else { return }
+        status = .reconnecting
+        lamp = .orange
+        reconnectAttempts += 1
+        let delay = min(3.0 * pow(1.6, Double(reconnectAttempts - 1)), 20)
+        error = "网络波动，\(Int(delay)) 秒后自动重连…（\(detail)）"
+        NSLog("XZ-RECONNECT #%d in %.1fs detail=%@", reconnectAttempts, delay, detail)
+        reconnectTimer?.invalidate()
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self = self, !self.stopped else { return }
+            self.start(server: self.otaServer)
         }
     }
 
@@ -154,6 +192,9 @@ final class AppModel: ObservableObject {
     }
 
     func disconnect() {
+        stopped = true
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
         stopTimers()
         stopActivatePoll()
         engine.stopMic()
@@ -226,6 +267,8 @@ final class AppModel: ObservableObject {
             status = .online
             pendingCode = ""
             error = ""
+            reconnectAttempts = 0
+            reconnectTimer?.invalidate()
             lamp = .pink
             // 连上即进入聆听（auto 由服务端 VAD 断句），对齐安卓 onStatus → startListeningAuto
             listening = true
@@ -398,18 +441,17 @@ extension AppModel: VoiceSocketDelegate {
             self.stopTimers()
             self.speaking = false
             self.listening = false
-            guard self.status != .idle else { return }
-            self.status = .reconnecting
-            self.lamp = .orange
-            self.error = "断开 \(code) \(reason.isEmpty ? "" : reason)"
+            guard !self.stopped, self.pendingCode.isEmpty else { return }
+            // 官方 WS 通道会以 1005 关闭；MQTT 通道偶发被踢也走这里，统一退避重连。
+            self.scheduleReconnect(detail: "断开 \(code)")
         }
     }
 
     func socketDidFail(_ message: String) {
         DispatchQueue.main.async {
-            self.status = .reconnecting
-            self.lamp = .orange
-            self.error = message
+            NSLog("XZ-LINKFAIL %@", message)
+            guard !self.stopped, self.pendingCode.isEmpty else { return }
+            self.scheduleReconnect(detail: "连接未建立")
         }
     }
 

@@ -32,7 +32,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.xz.daodao
         PRODUCT_NAME: 小智叨叨
         MARKETING_VERSION: "10.319"
-        CURRENT_PROJECT_VERSION: "419"
+        CURRENT_PROJECT_VERSION: "420"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"

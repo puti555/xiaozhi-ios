@@ -39,6 +39,7 @@ final class MqttVoiceLink {
     private var ts: UInt32 = 0
     private var maxRemoteSeq: UInt32 = 0
     private var pingTimer: DispatchSourceTimer?
+    private var timeoutWork: DispatchWorkItem?
 
     private var txFrames = 0
     private var rxFrames = 0
@@ -64,7 +65,9 @@ final class MqttVoiceLink {
             sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, complete in
                 complete(true)
             }, self.queue)
-            let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+            let tcp = NWProtocolTCP.Options()
+            tcp.connectionTimeout = 10
+            let params = NWParameters(tls: tls, tcp: tcp)
             let c = NWConnection(host: NWEndpoint.Host(cfg.endpoint),
                                  port: NWEndpoint.Port(rawValue: 8883)!, using: params)
             self.conn = c
@@ -85,6 +88,13 @@ final class MqttVoiceLink {
                 }
             }
             c.start(queue: self.queue)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.udpReady, !self.manualClose else { return }
+                NSLog("XZ-MQTT TIMEOUT stage connack=%d", self.connackOK ? 1 : 0)
+                self.failLocked("服务器无响应（连接超时）")
+            }
+            self.timeoutWork = work
+            self.queue.asyncAfter(deadline: .now() + 12, execute: work)
             NSLog("XZ-MQTT CONNECT %@:8883", cfg.endpoint)
         }
     }
@@ -153,6 +163,8 @@ final class MqttVoiceLink {
     // MARK: - 清理
 
     private func teardownLocked() {
+        timeoutWork?.cancel()
+        timeoutWork = nil
         pingTimer?.cancel()
         pingTimer = nil
         conn?.stateUpdateHandler = nil
@@ -359,6 +371,7 @@ final class MqttVoiceLink {
                 return
             }
             seq = 0; ts = 0; maxRemoteSeq = 0
+            timeoutWork?.cancel(); timeoutWork = nil
             NSLog("XZ-MQTT HELLO udp=%@:%d sid=%@", host, portNum.intValue, sessionId)
             openUDPLocked(host: host, port: UInt16(truncatingIfNeeded: portNum.intValue))
             delegate?.socketDidOpen()
