@@ -56,6 +56,16 @@ final class AudioEngine {
 
     func attach(codec: AudioCodec) { self.codec = codec }
 
+    /// 播放节点固定按 48k 单声道接进混音器（只挂一次）。
+    private func ensurePlayerAttached() {
+        if !playerAttached {
+            engine.attach(playerNode)
+            engine.connect(playerNode, to: engine.mainMixerNode,
+                           format: AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1))
+            playerAttached = true
+        }
+    }
+
     // MARK: - 采集
     func startMic(onFrame: @escaping (Data) -> Void) throws {
         if running { return }
@@ -72,12 +82,7 @@ final class AudioEngine {
         do { try input.setVoiceProcessingEnabled(true) } catch { }
 
         // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
-        if !playerAttached {
-            engine.attach(playerNode)
-            engine.connect(playerNode, to: engine.mainMixerNode,
-                           format: AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1))
-            playerAttached = true
-        }
+        ensurePlayerAttached()
 
         // 硬件采样率（一般 48k）→ 16k 单声道 Int16，再按 960 样本切帧。
         let hw = input.outputFormat(forBus: 0)
@@ -172,9 +177,37 @@ final class AudioEngine {
         guard let codec = codec,
               let pcm = codec.decode(opus: opus, sampleRate: sampleRate),
               let buffer = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) else { return }
+        // 没开过采集（或采集启动失败）时也要能出声：自己把播放链路拉起来，
+        // 否则 playerNode 未接入引擎就 scheduleBuffer，AVFAudio 直接抛 NSException 闪退。
+        if !running {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playAndRecord, mode: .gameChat,
+                                     options: [.allowBluetooth, .defaultToSpeaker])
+            try? session.overrideOutputAudioPort(.speaker)
+            try? session.setActive(true)
+            ensurePlayerAttached()
+            if !engine.isRunning { do { try engine.start() } catch { NSLog("XZ-AUDIO STARTFAIL %@", error.localizedDescription) } }
+        }
+        guard engine.isRunning else {
+            NSLog("XZ-AUDIO DROP engine-not-running")
+            return
+        }
+        // 硬约束：scheduleBuffer 要求缓冲格式与节点输出格式一致（通道数/采样率），
+        // 对不上宁可丢这一帧也不能让 NSException 把 App 掀翻。
+        let out = playerNode.outputFormat(forBus: 0)
+        guard out.channelCount == buffer.format.channelCount,
+              abs(out.sampleRate - buffer.format.sampleRate) < 1 else {
+            NSLog("XZ-AUDIO DROP fmt out=%dch@%.0f buf=%dch@%.0f",
+                  out.channelCount, out.sampleRate, buffer.format.channelCount, buffer.format.sampleRate)
+            return
+        }
         playerNode.scheduleBuffer(buffer, completionHandler: nil)
         if !playerNode.isPlaying { playerNode.play() }
+        playCount += 1
+        if playCount == 1 || playCount % 20 == 0 { NSLog("XZ-AUDIO PLAY n=%d frames=%d", playCount, buffer.frameLength) }
     }
+
+    private var playCount = 0
 
     // MARK: - 打断 VAD
     private func detectBarge(pcm: Data) {
