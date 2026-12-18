@@ -26,7 +26,13 @@ final class OtaService {
             completion(ProbeResult(token: "", error: "地址无效")); return
         }
 
+        // 报文结构照官方 iOS 客户端：mac_address + application + board + protocol。
+        // 服务器用 mac_address/Device-Id 建档案，格式不对就直接 4xx（Invalid MAC address）。
+        let mac = DeviceIdentity.shared.deviceId
         let body: [String: Any] = [
+            "mac_address": mac,
+            "application": ["name": "iOS-Zhh", "version": "1.0.0"],
+            "board": ["type": "ios-zhh-wifi", "ip": "127.0.0.1", "mac": "ff:ff:ff:ff:ff:ff"],
             "protocol": ["client": [
                 "transport": ["websocket"],
                 "audio": ["format": ["opus"], "sample_rate": 16000, "channels": 1, "frame_duration": 60]
