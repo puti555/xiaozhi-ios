@@ -17,10 +17,13 @@ targets:
         excludes:
           - "Info.plist"
           - "avatar"
-    info:
-      path: Resources/Info.plist
     settings:
       base:
+        # 用工程自带 Info.plist（含麦克风用途描述、UILaunchScreen、竖屏、后台音频），
+        # 必须显式关掉 Xcode 自动生成，否则上面这些键全被丢掉，装上就会闪退 / 图标空白。
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.xz.daodao
         PRODUCT_NAME: 小智叨叨
         MARKETING_VERSION: "10.319"
