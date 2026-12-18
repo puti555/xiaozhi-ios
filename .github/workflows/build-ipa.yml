@@ -49,6 +49,47 @@ jobs:
           chmod +x scripts/build_ipa.sh
           bash scripts/build_ipa.sh
 
+      - name: 模拟器启动自检（真装真起，起不来就报错）
+        run: |
+          set -euo pipefail
+          xcodegen generate >/dev/null
+          xcodebuild -project XzDaoDao.xcodeproj -scheme XzDaoDao \
+            -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build \
+            | tail -40
+          APP=$(find build-sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          [ -n "$APP" ] || { echo "::error::没有产出模拟器 .app"; exit 1; }
+          UDID=$(xcrun simctl list devices available | grep -o "iPhone 1[5-9][^(]*(\S\{36\}" | head -1 | grep -o "\S\{36\}")
+          [ -n "$UDID" ] || UDID=$(xcrun simctl list devices available | grep -o "iPhone [^(]*(\S\{36\}" | head -1 | grep -o "\S\{36\}")
+          echo "模拟器 $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b || true
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.xz.daodao || echo "launch 返回非零"
+          sleep 15
+          if xcrun simctl spawn "$UDID" launchctl list | grep -q "com.xz.daodao"; then
+            echo "✅ 启动后 15 秒仍在运行"
+          else
+            echo "❌ 启动即退出（闪退）——下面是崩溃报告"
+            sleep 3
+            for f in ~/Library/Logs/DiagnosticReports/*.ips; do
+              [ -f "$f" ] && { echo "=== $f ==="; head -c 4000 "$f"; echo; }
+            done
+            echo "=== 系统日志片段 ==="
+            xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process CONTAINS "小智" OR process CONTAINS "XzDaoDao"' 2>/dev/null | tail -120 || true
+            echo "::error::模拟器启动即闪退，先修再交付"
+            exit 1
+          fi
+
+      - name: 崩溃报告留档
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-reports-${{ github.run_number }}
+          path: ~/Library/Logs/DiagnosticReports/
+          if-no-files-found: ignore
+
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
