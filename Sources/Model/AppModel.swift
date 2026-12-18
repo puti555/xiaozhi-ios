@@ -35,9 +35,13 @@ final class AppModel: ObservableObject {
     /// 未绑定设备的 6 位验证码，非空时主页显示绑定面板
     @Published var pendingCode = ""
     @Published var mood = "calm"
-    @Published var caption = "请稍等…"
+    @Published var caption = ""
     @Published var lamp: Lamp = .gray
     @Published var error: String = ""
+    /// 最近一次真实连接的阶段流水（诊断面板展示，最多 12 条）
+    @Published var linkStages: [String] = []
+    /// 网络自检
+    let diag = NetDiagnostics.shared
 
     @Published var mode: TalkMode = .auto
 
@@ -45,7 +49,7 @@ final class AppModel: ObservableObject {
     static let defaultOtaURL = "https://api.tenclass.net/xiaozhi/ota/"
 
     private var sessionToken = ""
-    private var otaServer = ""
+    private(set) var otaServer = ""
     private var activationChallenge = ""
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
@@ -61,6 +65,13 @@ final class AppModel: ObservableObject {
     private init() {
         socket.delegate = self
         mqtt.delegate = self
+        mqtt.onStage = { [weak self] line in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.linkStages.append(line)
+                if self.linkStages.count > 12 { self.linkStages.removeFirst(self.linkStages.count - 12) }
+            }
+        }
         engine.attach(codec: codec)
         engine.onBargeIn = { [weak self] in
             DispatchQueue.main.async { self?.handleBargeIn() }
@@ -90,6 +101,7 @@ final class AppModel: ObservableObject {
         otaServer = server.isEmpty ? (stored.isEmpty ? Self.defaultOtaURL : stored) : server
         status = .connecting
         lamp = .orange
+        linkStages.removeAll()
         startGen += 1
         let gen = startGen
         OtaService.shared.probe(server: otaServer) { [weak self] res in
@@ -121,7 +133,8 @@ final class AppModel: ObservableObject {
         lamp = .orange
         reconnectAttempts += 1
         let delay = min(3.0 * pow(1.6, Double(reconnectAttempts - 1)), 20)
-        error = "网络波动，\(Int(delay)) 秒后自动重连…（\(detail)）"
+        let short = detail.count > 46 ? String(detail.prefix(46)) + "…" : detail
+        error = "\(short)\n\(Int(delay)) 秒后自动重试"
         NSLog("XZ-RECONNECT #%d in %.1fs detail=%@", reconnectAttempts, delay, detail)
         reconnectTimer?.invalidate()
         reconnectTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
@@ -451,7 +464,8 @@ extension AppModel: VoiceSocketDelegate {
         DispatchQueue.main.async {
             NSLog("XZ-LINKFAIL %@", message)
             guard !self.stopped, self.pendingCode.isEmpty else { return }
-            self.scheduleReconnect(detail: "连接未建立")
+            // 把真实原因原样带给界面，别再吞成一句「连接未建立」
+            self.scheduleReconnect(detail: message)
         }
     }
 

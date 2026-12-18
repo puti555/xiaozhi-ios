@@ -4,6 +4,7 @@ struct SettingsSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var prefs = PreferencesStore.shared
+    @State private var showDiag = false
 
     var body: some View {
         PanelCard(title: "设置", onClose: { dismiss() }) {
@@ -64,14 +65,18 @@ struct SettingsSheet: View {
                 Text(model.statusText)
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.6))
+                Button("网络自检（连不上时点这里）") { showDiag = true }
+                    .font(.footnote)
+                    .foregroundColor(.goldSoft)
             }
 
             SectionBlock(title: "关于") {
-                Text("小智叨叨  v10.319 (419)")
+                Text("小智叨叨  v10.320 (421)")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
             }
         }
+        .sheet(isPresented: $showDiag) { DiagSheet(model: model) }
     }
 }
 

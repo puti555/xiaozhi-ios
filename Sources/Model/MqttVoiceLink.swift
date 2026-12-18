@@ -22,6 +22,13 @@ struct MqttConfig {
 ///     Opus 语音帧走 UDP：16 字节头（本身就是 AES-CTR 的 IV）+ AES-128-CTR 密文。
 final class MqttVoiceLink {
     weak var delegate: VoiceSocketDelegate?
+    /// 连接阶段回传（诊断面板用）：每一步都给一句人话，失败时也能看到断在哪。
+    var onStage: ((String) -> Void)?
+
+    private func stage(_ s: String) {
+        NSLog("XZ-STAGE %@", s)
+        onStage?(s)
+    }
 
     private let queue = DispatchQueue(label: "xz.mqtt")
     private var conn: NWConnection?
@@ -29,6 +36,8 @@ final class MqttVoiceLink {
     private var cfg: MqttConfig?
     private var rx = Data()
     private var manualClose = false
+    /// IP 直连失败后是否已回落到域名，避免来回重试。
+    private var usedDomainFallback = false
 
     private var udpReady = false
     private var sessionId = ""
@@ -59,44 +68,73 @@ final class MqttVoiceLink {
             self.sessionId = ""
             self.txFrames = 0
             self.rxFrames = 0
+            self.usedDomainFallback = false
 
-            let tls = NWProtocolTLS.Options()
-            // 公共语音服务器证书链在部分网络下不完整，按官方 App 同级策略放行。
-            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, complete in
-                complete(true)
-            }, self.queue)
-            let tcp = NWProtocolTCP.Options()
-            tcp.connectionTimeout = 10
-            let params = NWParameters(tls: tls, tcp: tcp)
-            let c = NWConnection(host: NWEndpoint.Host(cfg.endpoint),
-                                 port: NWEndpoint.Port(rawValue: 8883)!, using: params)
-            self.conn = c
-            c.stateUpdateHandler = { [weak self] st in
-                guard let self = self, c === self.conn else { return }
-                switch st {
-                case .ready:
-                    NSLog("XZ-MQTT TCP READY %@", cfg.endpoint)
-                    self.sendConnectLocked()
-                    self.recvMQTTLoopLocked(c)
-                case .failed(let e):
-                    NSLog("XZ-MQTT FAIL %@", e.localizedDescription)
-                    self.failLocked("MQTT 连接失败：\(e.localizedDescription)")
-                case .waiting(let e):
-                    NSLog("XZ-MQTT WAITING %@", e.localizedDescription)
-                default:
-                    break
-                }
+            // 先解析 A 记录直接连 IP：部分网络下 iOS 先试 IPv6、服务器只有 IPv4，
+            // 会白等十几秒；拿 IPv4 直连能避开这段。解析不出来再按域名连。
+            let preferIP = ProcessInfo.processInfo.environment["XZ_SELFTEST"] != "1"
+            if preferIP, let ip = XZNet.resolveIPv4(cfg.endpoint).first {
+                self.stage("服务器地址 \(cfg.endpoint) → \(ip)")
+                self.openLocked(host: ip)
+            } else {
+                self.openLocked(host: cfg.endpoint)
             }
-            c.start(queue: self.queue)
-            let work = DispatchWorkItem { [weak self] in
-                guard let self = self, !self.udpReady, !self.manualClose else { return }
-                NSLog("XZ-MQTT TIMEOUT udpReady=%d", self.udpReady ? 1 : 0)
-                self.failLocked("服务器无响应（连接超时）")
-            }
-            self.timeoutWork = work
-            self.queue.asyncAfter(deadline: .now() + 12, execute: work)
-            NSLog("XZ-MQTT CONNECT %@:8883", cfg.endpoint)
         }
+    }
+
+    /// 真正建 TLS 连接。host 可能是 IP，也可能是域名（IP 失败后的回落）。
+    private func openLocked(host: String) {
+        guard let cfg = cfg else { return }
+        teardownLocked()
+
+        let tls = NWProtocolTLS.Options()
+        // 公共语音服务器证书链在部分网络下不完整，按官方 App 同级策略放行。
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, complete in
+            complete(true)
+        }, self.queue)
+        let tcp = NWProtocolTCP.Options()
+        tcp.connectionTimeout = 10
+        let params = NWParameters(tls: tls, tcp: tcp)
+        let c = NWConnection(host: NWEndpoint.Host(host),
+                             port: NWEndpoint.Port(rawValue: 8883)!, using: params)
+        self.conn = c
+        c.stateUpdateHandler = { [weak self] st in
+            guard let self = self, c === self.conn else { return }
+            switch st {
+            case .ready:
+                NSLog("XZ-MQTT TCP READY %@ (\(host))", cfg.endpoint)
+                self.stage("已连上服务器 \(host)")
+                self.sendConnectLocked()
+                self.recvMQTTLoopLocked(c)
+            case .failed(let e):
+                NSLog("XZ-MQTT FAIL %@", e.localizedDescription)
+                // 用 IP 没成功就退回域名再试一次（有的网络只放行域名直连路径）
+                if host != cfg.endpoint, !self.usedDomainFallback {
+                    self.usedDomainFallback = true
+                    self.stage("用 IP 连不上（\(NetDiagnostics.describe(e))），改走域名再试")
+                    self.openLocked(host: cfg.endpoint)
+                    return
+                }
+                self.stage("连不上 \(cfg.endpoint)：\(NetDiagnostics.describe(e))")
+                self.failLocked("连不上服务器：\(NetDiagnostics.describe(e))")
+            case .waiting(let e):
+                NSLog("XZ-MQTT WAITING %@", e.localizedDescription)
+                self.stage("网络等待中：\(NetDiagnostics.describe(e))")
+            default:
+                break
+            }
+        }
+        c.start(queue: self.queue)
+        self.stage("正在连接 \(host):8883")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.udpReady, !self.manualClose else { return }
+            NSLog("XZ-MQTT TIMEOUT udpReady=%d", self.udpReady ? 1 : 0)
+            self.stage("12 秒没等到服务器应答")
+            self.failLocked("服务器无响应（连接超时）")
+        }
+        self.timeoutWork = work
+        self.queue.asyncAfter(deadline: .now() + 12, execute: work)
+        NSLog("XZ-MQTT CONNECT %@:8883 (host=\(host))", cfg.endpoint)
     }
 
     func disconnect() {
@@ -281,7 +319,8 @@ final class MqttVoiceLink {
             if isComplete || err != nil {
                 if !self.manualClose {
                     NSLog("XZ-MQTT CLOSED %@", err?.localizedDescription ?? "eof")
-                    self.failLocked("MQTT 断开：\(err?.localizedDescription ?? "服务端关闭")")
+                    self.stage("连接被断开：\(err?.localizedDescription ?? "服务端关闭")")
+                    self.failLocked("连接被断开：\(err?.localizedDescription ?? "服务端关闭")")
                 }
                 return
             }
@@ -321,9 +360,11 @@ final class MqttVoiceLink {
             let rc = body.count >= 2 ? Int(body[1]) : -1
             NSLog("XZ-MQTT CONNACK rc=%d", rc)
             if rc == 0 {
+                stage("服务器验证通过")
                 sendSubscribeLocked()
             } else {
-                failLocked("MQTT 鉴权失败 rc=\(rc)")
+                stage("服务器拒绝登录 rc=\(rc)")
+                failLocked("登录被拒 rc=\(rc)（设备可能没绑定/凭据过期）")
             }
         case 3: // PUBLISH
             guard body.count >= 2 else { return }
@@ -340,6 +381,7 @@ final class MqttVoiceLink {
             handleMessageLocked(payload)
         case 9: // SUBACK
             NSLog("XZ-MQTT SUBACK")
+            stage("通道订阅通过，正在请求语音会话")
             sendHelloLocked()
         case 13: // PINGRESP
             break
@@ -373,6 +415,7 @@ final class MqttVoiceLink {
             seq = 0; ts = 0; maxRemoteSeq = 0
             timeoutWork?.cancel(); timeoutWork = nil
             NSLog("XZ-MQTT HELLO udp=%@:%d sid=%@", host, portNum.intValue, sessionId)
+            stage("语音会话已开，UDP 服务器 \(host):\(portNum.intValue)")
             openUDPLocked(host: host, port: UInt16(truncatingIfNeeded: portNum.intValue))
             delegate?.socketDidOpen()
             delegate?.socketText(json)
@@ -396,9 +439,11 @@ final class MqttVoiceLink {
             case .ready:
                 self.udpReady = true
                 NSLog("XZ-UDP READY %@:%d", host, Int(port))
+                self.stage("语音通道就绪（UDP）")
                 self.recvUDPLocked(u)
             case .failed(let e):
                 NSLog("XZ-UDP FAIL %@", e.localizedDescription)
+                self.stage("语音通道（UDP）起不来：\(NetDiagnostics.describe(e))")
             case .waiting(let e):
                 NSLog("XZ-UDP WAITING %@", e.localizedDescription)
             default:
