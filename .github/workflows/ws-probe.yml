@@ -66,3 +66,26 @@ jobs:
           ./probe_bin || true
           echo "---- server log ----"
           cat srv.log || true
+
+      - name: 探针2：从 GitHub 机器（海外 IP）测官方 WS 是否同样被秒关
+        run: |
+          cat > wstest.py <<'EOF'
+          import asyncio, time, json
+          import websockets
+          async def main():
+              url="wss://api.tenclass.net/xiaozhi/v1/"
+              for tag,hdr in [("no-header",{}),("dummy",{"Protocol-Version":"1","Device-Id":"02:A1:B2:C3:F0:9C"})]:
+                  t0=time.time()
+                  try:
+                      async with websockets.connect(url, additional_headers=hdr, open_timeout=20) as c:
+                          print(tag,"OPEN +%.2f"%(time.time()-t0), flush=True)
+                          await c.send(json.dumps({"type":"hello","version":1,"transport":"websocket","audio_params":{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}}))
+                          try:
+                              m=await asyncio.wait_for(c.recv(), timeout=10)
+                              print(tag,"RECV",str(m)[:300], flush=True)
+                          except asyncio.TimeoutError: print(tag,"open 10s no data", flush=True)
+                  except websockets.ConnectionClosed as cc: print(tag,"CLOSED +%.2f"%(time.time()-t0), cc.rcvd, flush=True)
+                  except Exception as e: print(tag,"ERR",type(e).__name__,str(e)[:200], flush=True)
+          asyncio.run(main())
+          EOF
+          python3 wstest.py || true
