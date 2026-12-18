@@ -1,5 +1,5 @@
 import Foundation
-import opus
+// opus 的 C 接口由桥接头 Sources/opus-bridge.h 引入（见 project.yml 的 SWIFT_OBJC_BRIDGING_HEADER）
 
 /// 真正的 Opus 编解码（对齐参考 iOS 客户端的 16kHz / 单声道 / 60ms 一帧）。
 ///
