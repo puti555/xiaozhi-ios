@@ -10,8 +10,13 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-    resources:
+      # 形象页要保持 avatar/ 目录结构（代码按 Bundle/avatar/index.html 读）
+      - path: Resources/avatar
+        type: folder
       - path: Resources
+        excludes:
+          - "Info.plist"
+          - "avatar"
     info:
       path: Resources/Info.plist
     settings:
