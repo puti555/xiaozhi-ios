@@ -52,7 +52,7 @@ struct MainView: View {
             }
         }
         .onLongPressGesture(minimumDuration: 1.5) { showSettings = true }
-        .onAppear { model.start(server: AppModel.defaultOtaURL) }
+        .onAppear { model.start(server: "") }
         .sheet(isPresented: $showSettings) { SettingsSheet(model: model) }
         .sheet(isPresented: $showAccount) { AccountSheet(model: model) }
     }

@@ -36,6 +36,9 @@ final class PreferencesStore: ObservableObject {
     var panelGlowColor: String = ""
     var panelGlowAlpha: Double = 0.0
 
+    /// 语音服务器（OTA 地址）。默认用参考客户端的公共地址，用户可在设置里改。
+    var serverURL: String = "https://api.tenclass.net/xiaozhi/ota/"
+
     // 对话
     var autoTalk: Bool = true
     var bargeIn: Bool = true
@@ -46,6 +49,7 @@ final class PreferencesStore: ObservableObject {
     var vol: Double = 1.0
 
     private func load() {
+        serverURL = ud.string(forKey: "serverURL") ?? "https://api.tenclass.net/xiaozhi/ota/"
         theme = ud.string(forKey: "theme") ?? "lanjian"
         btnStyle = ud.string(forKey: "btnStyle") ?? "cn"
         bgColor = ud.string(forKey: "bgColor") ?? ""
@@ -78,6 +82,7 @@ final class PreferencesStore: ObservableObject {
     }
 
     func persist() {
+        ud.set(serverURL, forKey: "serverURL")
         ud.set(theme, forKey: "theme")
         ud.set(btnStyle, forKey: "btnStyle")
         ud.set(bgColor, forKey: "bgColor")

@@ -20,7 +20,8 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     private let socket = VoiceSocket()
-    private let codec: AudioCodec = PlaceholderCodec()
+    /// 真 Opus 编解码；包没链好时退回占位实现，至少不崩。
+    private let codec: AudioCodec = (OpusCodec() as AudioCodec?) ?? PlaceholderCodec()
     private let engine = AudioEngine()
 
     @Published var status: ConnStatus = .idle
@@ -34,7 +35,7 @@ final class AppModel: ObservableObject {
     @Published var mode: TalkMode = .auto
 
     /// 默认 OTA 服务器地址：打包前从安卓真机 / 安装包读出解码后的默认地址填入（见 Mac 编译手册 3.1）。
-    static let defaultOtaURL = ""
+    static let defaultOtaURL = "https://api.tenclass.net/xiaozhi/ota/"
 
     private var sessionToken = ""
     private var otaServer = ""
@@ -54,7 +55,8 @@ final class AppModel: ObservableObject {
     // MARK: - 会话入口
     /// 探测 OTA，取回地址后建连；server 为空走默认地址 / 本机缓存。
     func start(server: String) {
-        otaServer = server.isEmpty ? Self.defaultOtaURL : server
+        let stored = PreferencesStore.shared.serverURL
+        otaServer = server.isEmpty ? (stored.isEmpty ? Self.defaultOtaURL : stored) : server
         status = .connecting
         lamp = .orange
         OtaService.shared.probe(server: otaServer) { [weak self] res in
@@ -78,6 +80,17 @@ final class AppModel: ObservableObject {
         lamp = .orange
         // 轮询由调用面板触发；此处仅记录验证码，等待用户在控制台绑定后点「我已绑定」重试。
         error = "等待绑定：\(code)"
+    }
+
+    /// 设置页里显示的一句话状态（不暴露内部枚举名）
+    var statusText: String {
+        switch status {
+        case .idle:       return error.isEmpty ? "未连接" : error
+        case .connecting: return "连接中… \(otaServer)"
+        case .online:     return "已连接 \(otaServer)"
+        case .reconnecting: return error.isEmpty ? "重连中…" : error
+        case .paused:     return "已暂停（连接保留）"
+        }
     }
 
     func retryActivate() {

@@ -3,6 +3,10 @@ import SwiftUI
 @main
 struct XzDaoDaoApp: App {
     init() {
+        // CI 自检开关：只要真的跑通一次 Opus 编解码，日志里就会留下 OPUS-SELFTEST OK
+        if ProcessInfo.processInfo.environment["XZ_SELFTEST"] == "1" {
+            NSLog("OPUS-SELFTEST %@", OpusCodec.selfTest())
+        }
         // 开机自助恢复：按设备标识反查已绑卡密与权益并集。
         CloudClient.shared.redeemVerify(action: "probe", code: "", name: "") { res in
             if case .success(let json) = res {

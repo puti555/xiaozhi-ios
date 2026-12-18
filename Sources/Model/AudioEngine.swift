@@ -47,6 +47,13 @@ final class AudioEngine {
     private var bargeFrameCount = 0
     var onBargeIn: (() -> Void)?
 
+    /// 扬声器侧统一用 48k 单声道 Float 播放，解码出来的 PCM 先转成这个格式再入队，
+    /// 避免"节点格式与缓冲格式不一致"的运行时崩。
+    private let outRate: Double = 48000
+    private var micConverter: AVAudioConverter?
+    private var micOutFormat: AVAudioFormat?
+    private var pending: [Int16] = []
+
     func attach(codec: AudioCodec) { self.codec = codec }
 
     // MARK: - 采集
@@ -62,34 +69,69 @@ final class AudioEngine {
 
         let input = engine.inputNode
         // 开启 voice-processing：系统级 AEC / AGC / 降噪。
-        do {
-            try input.setVoiceProcessingEnabled(true)
-        } catch {
-            // 部分老机型不支持，退回普通采集；AEC 效果下降但不阻塞出包。
-        }
+        do { try input.setVoiceProcessingEnabled(true) } catch { }
 
-        // 播放器接进引擎，作为回声参考信号；只挂载一次，重连不重复 attach。
+        // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
         if !playerAttached {
             engine.attach(playerNode)
-            engine.connect(playerNode, to: engine.mainMixerNode, format: nil)
+            engine.connect(playerNode, to: engine.mainMixerNode,
+                           format: AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1))
             playerAttached = true
         }
 
-        let format = input.outputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(AudioConst.frame), format: format) { [weak self] buffer, _ in
-            guard let self = self, let pcm = Self.pcmData(buffer) else { return }
-            self.detectBarge(pcm: pcm)
-            onFrame(pcm)
+        // 硬件采样率（一般 48k）→ 16k 单声道 Int16，再按 960 样本切帧。
+        let hw = input.outputFormat(forBus: 0)
+        guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                         sampleRate: Double(AudioConst.sr),
+                                         channels: 1, interleaved: false),
+              let conv = AVAudioConverter(from: hw, to: target) else {
+            throw NSError(domain: "AudioEngine", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "采集格式转换失败"])
+        }
+        micConverter = conv
+        micOutFormat = target
+        pending.removeAll(keepingCapacity: true)
+
+        input.installTap(onBus: 0, bufferSize: 4800, format: hw) { [weak self] buffer, _ in
+            self?.consumeMic(buffer, onFrame: onFrame)
         }
         try engine.start()
         playerNode.play()
         running = true
     }
 
+    /// 把硬件缓冲转成 16k 单声道，攒够 960 样本就是一帧（60ms）。
+    private func consumeMic(_ buffer: AVAudioPCMBuffer, onFrame: @escaping (Data) -> Void) {
+        guard let conv = micConverter, let fmt = micOutFormat else { return }
+        let cap = AVAudioFrameCount(Double(buffer.frameLength) * fmt.sampleRate / buffer.format.sampleRate) + 256
+        guard let out = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: cap) else { return }
+        var fed = false
+        var err: NSError?
+        conv.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard err == nil, out.frameLength > 0, let ch = out.int16ChannelData?[0] else { return }
+        pending.append(contentsOf: UnsafeBufferPointer(start: ch, count: Int(out.frameLength)))
+        let n = AudioConst.frame
+        while pending.count >= n {
+            let one = Array(pending[0..<n])
+            pending.removeFirst(n)
+            let data = one.withUnsafeBytes { Data($0) }
+            detectBarge(pcm: data)
+            onFrame(data)
+        }
+    }
+
     func stopMic() {
         playerNode.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        micConverter = nil
+        micOutFormat = nil
+        pending.removeAll()
         bargeFrameCount = 0
         running = false
     }
@@ -99,8 +141,9 @@ final class AudioEngine {
     func play(opus: Data, sampleRate: Int) {
         guard let codec = codec,
               let pcm = codec.decode(opus: opus, sampleRate: sampleRate),
-              let buffer = Self.makePcmBuffer(pcm: pcm, sampleRate: sampleRate) else { return }
+              let buffer = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) else { return }
         playerNode.scheduleBuffer(buffer, completionHandler: nil)
+        if !playerNode.isPlaying { playerNode.play() }
     }
 
     // MARK: - 打断 VAD
@@ -138,18 +181,32 @@ final class AudioEngine {
         return Data(bytes: channel, count: count * MemoryLayout<Int16>.size)
     }
 
-    private static func makePcmBuffer(pcm: Data, sampleRate: Int) -> AVAudioPCMBuffer? {
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16,
-                                        sampleRate: Double(sampleRate),
-                                        channels: 1, interleaved: false) else { return nil }
-        let frameCount = AVAudioFrameCount(pcm.count / MemoryLayout<Int16>.size)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return nil }
-        buffer.frameLength = frameCount
+    /// 解码得到的 Int16@服务器采样率 -> 48k 单声道 Float，供播放节点入队。
+    private static func makePlayBuffer(pcm: Data, sampleRate: Int, outRate: Double) -> AVAudioPCMBuffer? {
+        let n = pcm.count / MemoryLayout<Int16>.size
+        guard n > 0,
+              let inFmt = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                        sampleRate: Double(max(8000, sampleRate)),
+                                        channels: 1, interleaved: false),
+              let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(n)),
+              let dst = inBuf.int16ChannelData?[0] else { return nil }
+        inBuf.frameLength = AVAudioFrameCount(n)
         pcm.withUnsafeBytes { raw in
-            guard let dst = buffer.int16ChannelData?[0],
-                  let src = raw.baseAddress?.assumingMemoryBound(to: Int16.self) else { return }
-            memcpy(dst, src, Int(frameCount) * MemoryLayout<Int16>.size)
+            if let src = raw.baseAddress { memcpy(dst, src, n * MemoryLayout<Int16>.size) }
         }
-        return buffer
+        guard let outFmt = AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1),
+              let conv = AVAudioConverter(from: inFmt, to: outFmt) else { return nil }
+        let cap = AVAudioFrameCount(Double(n) * outRate / inFmt.sampleRate) + 256
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return nil }
+        var fed = false
+        var err: NSError?
+        conv.convert(to: outBuf, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return inBuf
+        }
+        guard err == nil, outBuf.frameLength > 0 else { return nil }
+        return outBuf
     }
 }

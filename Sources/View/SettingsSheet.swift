@@ -39,12 +39,31 @@ struct SettingsSheet: View {
 
             // 服务器 / 绑定
             SectionBlock(title: "服务器") {
-                Text("默认连接小智服务器；可在下方手动填写自建服务器地址。")
+                Text("默认连小智公共服务器；自建服务器把地址填在下面，改完点「重新连接」。")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
-                TextField("服务器地址", text: Binding(
-                    get: { "" }, set: { _ in }))
-                .textFieldStyle(.roundedBorder)
+                TextField("https://api.tenclass.net/xiaozhi/ota/", text: Binding(
+                    get: { prefs.serverURL },
+                    set: { prefs.serverURL = $0; prefs.persist() }))
+                    .textFieldStyle(.roundedBorder)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+                    .keyboardType(.URL)
+                HStack(spacing: 10) {
+                    Button("恢复默认") {
+                        prefs.serverURL = AppModel.defaultOtaURL
+                        prefs.persist()
+                        model.forceReconnect()
+                    }
+                    Button("重新连接") {
+                        prefs.persist()
+                        model.forceReconnect()
+                    }
+                }
+                .font(.footnote)
+                Text(model.statusText)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.6))
             }
 
             SectionBlock(title: "关于") {

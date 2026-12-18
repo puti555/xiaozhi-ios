@@ -73,10 +73,15 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
-          xcrun simctl launch "$UDID" com.xz.daodao || echo "launch 返回非零"
+          SIMCTL_CHILD_XZ_SELFTEST=1 xcrun simctl launch "$UDID" com.xz.daodao || echo "launch 返回非零"
           sleep 15
           xcrun simctl io "$UDID" screenshot sim-home.png || true
           ls -l sim-home.png || true
+          echo "=== Opus 编解码自检 ==="
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "OPUS-SELFTEST"' 2>/dev/null | grep "OPUS-SELFTEST" | tail -3 || true
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'eventMessage CONTAINS "OPUS-SELFTEST"' 2>/dev/null | grep -q "OPUS-SELFTEST OK" \
+            && echo "✅ Opus 编解码真跑通了" \
+            || { echo "::error::Opus 编解码自检没过"; }
           if xcrun simctl spawn "$UDID" launchctl list | grep -q "com.xz.daodao"; then
             echo "✅ 启动后 15 秒仍在运行"
           else

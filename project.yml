@@ -4,10 +4,17 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+packages:
+  opus:
+    url: https://github.com/sbooth/opus-binary-xcframework
+    from: 0.3.0
 targets:
   XzDaoDao:
     type: application
     platform: iOS
+    dependencies:
+      - package: opus
+        product: opus
     sources:
       - path: Sources
       # 形象页要保持 avatar/ 目录结构（代码按 Bundle/avatar/index.html 读）
