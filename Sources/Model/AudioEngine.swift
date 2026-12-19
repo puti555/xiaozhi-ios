@@ -350,9 +350,22 @@ final class AudioEngine {
             lastDrop = "重采样失败"; return
         }
         ensureOutEngine()
-        guard outEngine.isRunning else { lastDrop = "播放引擎起不来"; return }
-        outNode.scheduleBuffer(buffer, completionHandler: nil)
-        if !outNode.isPlaying { outNode.play() }
+        if outEngine.isRunning {
+            outNode.scheduleBuffer(buffer, completionHandler: nil)
+            if !outNode.isPlaying { outNode.play() }
+        } else if engine.isRunning, playerAttached {
+            // 双保险：独立播放引擎起不来就用主引擎的播放节点，总得让它出声。
+            let out = playerNode.outputFormat(forBus: 0)
+            if let conv = AVAudioConverter(from: buffer.format, to: out),
+               let fixed = Self.convert(buffer, with: conv, to: out) {
+                playerNode.scheduleBuffer(fixed, completionHandler: nil)
+                if !playerNode.isPlaying { playerNode.play() }
+            } else {
+                lastDrop = "播放引擎起不来"; return
+            }
+        } else {
+            lastDrop = "播放引擎起不来"; return
+        }
         playCount += 1
         playFrames = playCount
         if playCount == 1 || playCount % 20 == 0 {
