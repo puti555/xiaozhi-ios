@@ -88,22 +88,17 @@ final class AudioEngine {
         try session.setActive(true)
 
         let input = engine.inputNode
-        // 开启 voice-processing：系统级 AEC / AGC / 降噪。
-        do { try input.setVoiceProcessingEnabled(true) } catch { }
+        // 关键：系统 voice-processing 要求把输入节点接进音频图才会拉数据，
+        // 我们没接（接了就会把麦克风直接送扬声器啸叫），所以开着它 tap 一个包都收不到，
+        // 真机表现正是"麦克风开 · 已传 0 段 · 音量 0.00"。这里保持关闭。
+        if input.isVoiceProcessingEnabled { try? input.setVoiceProcessingEnabled(false) }
 
         // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
         ensurePlayerAttached()
 
         // 硬件采样率（一般 48k）→ 16k 单声道 Int16，再按 960 样本切帧。
-        var hw = input.outputFormat(forBus: 0)
-        // 真机上 voice-processing 有时会把输入格式变成 0 通道/0 采样率，
-        // 这时采集等于永远拿不到数据（表现就是"说话没反应"）。关掉 VP 重取一次。
-        if hw.channelCount == 0 || hw.sampleRate < 8000 {
-            NSLog("XZ-MIC VP-BADFMT %dch@%.0f, 关闭 voice-processing 重取", hw.channelCount, hw.sampleRate)
-            do { try input.setVoiceProcessingEnabled(false) } catch { }
-            hw = input.outputFormat(forBus: 0)
-            if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.inputFormat(forBus: 0) }
-        }
+        var hw = input.inputFormat(forBus: 0)
+        if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.outputFormat(forBus: 0) }
         guard hw.channelCount > 0, hw.sampleRate >= 8000 else {
             throw NSError(domain: "AudioEngine", code: 3, userInfo: [NSLocalizedDescriptionKey:
                 "这台手机的麦克风打不开（输入格式为空），换蓝牙耳机或重启手机再试"])
@@ -113,21 +108,69 @@ final class AudioEngine {
         framesSent = 0; lastPeak = 0; peakWindow = 0; logCountdown = 0
         guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                          sampleRate: Double(AudioConst.sr),
-                                         channels: 1, interleaved: false),
-              let conv = AVAudioConverter(from: hw, to: target) else {
+                                         channels: 1, interleaved: false) else {
             throw NSError(domain: "AudioEngine", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "采集格式转换失败"])
+                          userInfo: [NSLocalizedDescriptionKey: "采集格式创建失败"])
         }
-        micConverter = conv
+        // 转换器只是兜底（tap 已经要的是 16k），建不出来也不算致命。
+        micConverter = AVAudioConverter(from: hw, to: target)
         micOutFormat = target
         pending.removeAll(keepingCapacity: true)
 
-        input.installTap(onBus: 0, bufferSize: 4800, format: hw) { [weak self] buffer, _ in
+        frameSink = onFrame
+        // tap 直接要 16k 单声道 Int16：系统自己插转换，省掉 AVAudioConverter 这一段
+        // （真机上转换器一报错就被静默丢掉，也是 0 帧的来源之一）。
+        input.installTap(onBus: 0, bufferSize: 1024, format: target) { [weak self] buffer, _ in
             self?.consumeMic(buffer, onFrame: onFrame)
         }
+        // inputNode 不接入音频图时，引擎需要显式拉输入流；prepared 后再起，
+        // 起不来就抛错给界面，别装作在跑。
+        engine.prepare()
         try engine.start()
         playerNode.play()
         running = true
+        scheduleNoDataProbe()
+    }
+
+    /// 起来 1.5 秒还一帧没进来，就当 tap 没接上，重装一次（真机偶发）。
+    private var frameSink: ((Data) -> Void)?
+    private var probeGen = 0
+    private func scheduleNoDataProbe() {
+        probeGen += 1
+        let g = probeGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.running, g == self.probeGen else { return }
+            if self.framesSent == 0 { self.reinstallTap() }
+        }
+    }
+
+    private func reinstallTap() {
+        guard let sink = frameSink else { return }
+        NSLog("XZ-MIC NODATA 重装 tap")
+        let input = engine.inputNode
+        if engine.isRunning { engine.stop() }
+        input.removeTap(onBus: 0)
+        var hw = input.inputFormat(forBus: 0)
+        if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.outputFormat(forBus: 0) }
+        guard hw.channelCount > 0, hw.sampleRate >= 8000,
+              let target = micOutFormat else {
+            NSLog("XZ-MIC NODATA 重装失败：格式不可用")
+            running = false
+            return
+        }
+        micConverter = AVAudioConverter(from: hw, to: target)
+        pending.removeAll()
+        framesSent = 0
+        input.installTap(onBus: 0, bufferSize: 1024, format: target) { [weak self] buffer, _ in
+            self?.consumeMic(buffer, onFrame: sink)
+        }
+        do { try engine.start() } catch {
+            NSLog("XZ-MIC NODATA 重启引擎失败 %@", error.localizedDescription)
+            running = false
+            return
+        }
+        if !playerNode.isPlaying { playerNode.play() }
+        NSLog("XZ-MIC NODATA 重装完成 hw=%dch@%.0f", hw.channelCount, hw.sampleRate)
     }
 
     /// 采集链路自检：48k 正弦 → AVAudioConverter → 16k 单声道 → 切 60ms 帧 → Opus 编码。
@@ -162,7 +205,17 @@ final class AudioEngine {
 
     /// 把硬件缓冲转成 16k 单声道，攒够 960 样本就是一帧（60ms）。
     private func consumeMic(_ buffer: AVAudioPCMBuffer, onFrame: @escaping (Data) -> Void) {
-        guard let conv = micConverter, let fmt = micOutFormat else { return }
+        guard let fmt = micOutFormat else { return }
+        // 大多数情况系统已经把缓冲转成 16k 单声道 Int16，直接用。
+        if buffer.format.sampleRate == fmt.sampleRate,
+           abs(buffer.format.sampleRate - fmt.sampleRate) < 1, buffer.format.channelCount == 1,
+           buffer.format.commonFormat == .pcmFormatInt16,
+           let ch = buffer.int16ChannelData?[0] {
+            pending.append(contentsOf: UnsafeBufferPointer(start: ch, count: Int(buffer.frameLength)))
+            drainPending(onFrame)
+            return
+        }
+        guard let conv = micConverter else { return }
         let cap = AVAudioFrameCount(Double(buffer.frameLength) * fmt.sampleRate / buffer.format.sampleRate) + 256
         guard let out = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: cap) else { return }
         var fed = false
@@ -173,8 +226,15 @@ final class AudioEngine {
             status.pointee = .haveData
             return buffer
         }
-        guard err == nil, out.frameLength > 0, let ch = out.int16ChannelData?[0] else { return }
+        guard err == nil, out.frameLength > 0, let ch = out.int16ChannelData?[0] else {
+            if let err { NSLog("XZ-MIC CONV-FAIL %@", err.localizedDescription) }
+            return
+        }
         pending.append(contentsOf: UnsafeBufferPointer(start: ch, count: Int(out.frameLength)))
+        drainPending(onFrame)
+    }
+
+    private func drainPending(_ onFrame: (Data) -> Void) {
         let n = AudioConst.frame
         while pending.count >= n {
             let one = Array(pending[0..<n])
@@ -195,6 +255,7 @@ final class AudioEngine {
     }
 
     func stopMic() {
+        probeGen += 1
         playerNode.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
