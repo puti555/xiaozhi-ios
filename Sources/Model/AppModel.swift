@@ -268,6 +268,7 @@ final class AppModel: ObservableObject {
         socket.disconnect()
         mqtt.disconnect()
         selftestTimer?.invalidate(); selftestTimer = nil
+        ttsGuard?.invalidate(); ttsGuard = nil
         speaking = false
         listening = false
         status = .idle
@@ -281,6 +282,7 @@ final class AppModel: ObservableObject {
             // 点麦克风 = "我现在要说话"：打断正在说的话，确保处于聆听并真的在采集。
             // 以前这里会 toggle 成 stop，用户点一下就再也识别不到，表现正是"说话没反应"。
             sendAbort()
+            engine.stopPlayback()      // 还挂着的排队块先掐掉，不然上行门控会把人声挡几秒
             speaking = false
             listening = true
             sendListen("start")
@@ -289,6 +291,12 @@ final class AppModel: ObservableObject {
         } else {
             start(server: otaServer)
         }
+    }
+
+    /// 设置里「自动打断」开关变化时立刻生效（引擎每秒也会同步一次，这里是即时反馈）
+    func applyBargeSetting(_ on: Bool) {
+        engine.bargeEnabled = on
+        if !on { engine.bargeLevelReset() }
     }
 
     /// 权限在弹窗里没给过时，主动要一次；用户允许了就把采集接上。
@@ -376,6 +384,10 @@ final class AppModel: ObservableObject {
     }
 
     private func sendAudio(_ opus: Data) {
+        // 半双工：小智正在说的时候不把自己的声音送上去。
+        // 以前一直上行，喇叭的声音被麦克风收回去，服务器听着像"用户在说话"，
+        // 就把自己的回复掐了（关掉 App 里的自动打断也没用，那边是服务端在判）。
+        guard status == .online, !speaking, !engine.isPlaying else { return }
         if usingMqtt { mqtt.sendAudio(opus) } else { socket.sendAudio(opus) }
     }
 
@@ -418,6 +430,9 @@ final class AppModel: ObservableObject {
                 lamp = .gray
             } else {
                 listening = true
+                // 会话作废了：一手重开 hello 换新 session，一手补发 listen。
+                // 服务端认哪条都能续上；两条同时到也无害。
+                mqtt.requestSession()
                 sendListen("start")
                 if !engine.running { startMicCapture() }
                 lamp = .pink
@@ -445,8 +460,10 @@ final class AppModel: ObservableObject {
             speaking = true
             speakStartedAt = Date()
             lamp = .green
+            armTtsSilenceGuard()
         case "sentence_start":
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
+            armTtsSilenceGuard()
         case "stop":
             speaking = false
             lamp = status == .paused ? .gray : .pink
@@ -456,6 +473,7 @@ final class AppModel: ObservableObject {
                 listening = true
                 sendListen("start")
                 if !engine.running { startMicCapture() }
+                armTtsSilenceGuard()
             }
         default: break
         }
@@ -467,10 +485,26 @@ final class AppModel: ObservableObject {
         // 刚开始播的前 0.8 秒最容易吃到回声，先放过
         guard Date().timeIntervalSince(speakStartedAt) > 0.8 else { return }
         sendAbort()
+        engine.stopPlayback()
         speaking = false
         listening = true
         sendListen("start")
         lamp = .pink
+    }
+
+    /// tts 帧断了 9 秒还没等到 stop，就自己收尾（不然会一直显示“小智在说话”，也不再聆听）
+    private var ttsGuard: Timer?
+    private func armTtsSilenceGuard() {
+        ttsGuard?.invalidate()
+        ttsGuard = Timer.scheduledTimer(withTimeInterval: 9, repeats: false) { [weak self] _ in
+            guard let self = self, self.speaking else { return }
+            NSLog("XZ-TTS GUARD 收尾")
+            self.speaking = false
+            if self.status == .online, self.mode != .manual, !self.engine.isPlaying {
+                self.listening = true
+                self.sendListen("start")
+            }
+        }
     }
 
     private var speakStartedAt = Date.distantPast
@@ -528,13 +562,14 @@ final class AppModel: ObservableObject {
     private func kickWatchdog() {
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 63, repeats: false) { [weak self] _ in
-            guard let self = self, !self.speaking else { return }
+            guard let self = self, !self.speaking, !self.engine.isPlaying else { return }
             self.sendListen("start")
         }
     }
 
     private func kickKeepalive() {
-        if status == .online {
+        // 正在说话/播放时不能发 listen：服务端会把它当成新一轮，回复被掐断
+        if status == .online, !speaking, !engine.isPlaying {
             sendListen("start")
         }
     }

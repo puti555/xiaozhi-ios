@@ -16,9 +16,19 @@ struct SettingsSheet: View {
                     Text("实时打断").tag(TalkMode.realtime)
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: model.mode) { m in
+                    // 模式要真的记住：以前只改内存，重启又回到默认，用户以为设置没生效
+                    prefs.autoTalk = (m != .manual)
+                    prefs.persist()
+                }
 
                 Toggle("自动打断", isOn: $prefs.autoBarge)
+                    .onChange(of: prefs.autoBarge) { on in
+                        prefs.persist()
+                        model.applyBargeSetting(on)
+                    }
                 Toggle("流式上屏", isOn: $prefs.streamReply)
+                    .onChange(of: prefs.streamReply) { _ in prefs.persist() }
             }
 
             // 形象主题
@@ -71,7 +81,7 @@ struct SettingsSheet: View {
             }
 
             SectionBlock(title: "关于") {
-                Text("小智叨叨  v10.341 (442)")
+                Text("小智叨叨  v10.342 (443)")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
             }

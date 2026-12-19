@@ -154,6 +154,20 @@ final class MqttVoiceLink {
         }
     }
 
+    /// 请求开一轮新会话：重发 hello，服务器回新的 session_id / UDP 参数。
+    /// 服务端发过 goodbye 之后，旧 session 已经作废，只发 listen 不会有人理。
+    private var lastHelloAt = Date.distantPast
+    func requestSession() {
+        queue.async { [weak self] in
+            guard let self = self, self.conn != nil else { return }
+            guard Date().timeIntervalSince(self.lastHelloAt) > 1.5 else { return }
+            self.lastHelloAt = Date()
+            // 旧 session 已作废：先清掉，免得发出的 listen 还挂着死 id
+            self.sessionId = ""
+            self.sendHelloLocked()
+        }
+    }
+
     func sendAbort() {
         queue.async { [weak self] in
             guard let self = self else { return }
@@ -482,6 +496,8 @@ final class MqttVoiceLink {
         let plen = (Int(d[2]) << 8) | Int(d[3])
         guard d.count >= 16 + plen, plen > 0 else { return }
         let seqIn = (UInt32(d[12]) << 24) | (UInt32(d[13]) << 16) | (UInt32(d[14]) << 8) | UInt32(d[15])
+        // 服务端重开会话时 seq 会从 0 重新数；不认这个回退就会把新会话的下行全丢掉
+        if seqIn + 1000 < maxRemoteSeq { maxRemoteSeq = 0 }
         if seqIn <= maxRemoteSeq { return }
         maxRemoteSeq = seqIn
         let iv = Array(d[0..<16])

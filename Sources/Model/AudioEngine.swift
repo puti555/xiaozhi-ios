@@ -314,6 +314,15 @@ final class AudioEngine {
         }
     }
 
+    /// 下行是否正在出声（说话或还有块在播）——播放期间不上行，避免自己的声音被服务器当成用户说话。
+    var isPlaying: Bool { pcmOut.isActive }
+
+    /// 关掉打断时清零计数，避免残留计数一开就误触
+    func bargeLevelReset() { bargeFrameCount = 0 }
+
+    /// 立刻掐掉正在播和排队的声音（打断 / 收尾用）。
+    func stopPlayback() { pcmOut.stop() }
+
     func stopMic() {
         probeGen += 1
         if playerAttached { playerNode.stop() }
