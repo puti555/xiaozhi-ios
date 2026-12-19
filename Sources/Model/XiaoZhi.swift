@@ -55,6 +55,7 @@ final class XiaoZhi: ObservableObject {
     private let codec = OpusCodec()
     private var session: URLSession!
     private var ws: URLSessionWebSocketTask?
+    private let wsDelegate = WSDelegate()
     private var receiveTask: Task<Void, Never>?
     private var keepAliveTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -84,7 +85,7 @@ final class XiaoZhi: ObservableObject {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
         cfg.waitsForConnectivity = true
-        session = URLSession(configuration: cfg)
+        session = URLSession(configuration: cfg, delegate: wsDelegate, delegateQueue: nil)
 
         audio.volume = Float(volume)
         audio.onFrame = { [weak self] data in
@@ -102,6 +103,7 @@ final class XiaoZhi: ObservableObject {
 
     func start() {
         guard !started else { return }
+        XZLog("XZ-APP 启动 mac=\(macAddr) ota=\(effectiveOTA) ws=\(effectiveWS) tenclass=\(useTenclass)")
         started = true
         stoppedByUser = false
         audio.activateSession()
@@ -181,7 +183,7 @@ final class XiaoZhi: ObservableObject {
         do {
             let (data, resp) = try await session.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            NSLog("XZ-OTA http=\(code) bytes=\(data.count)")
+            XZLog("XZ-OTA http=\(code) bytes=\(data.count) mac=\(macAddr)")
 
             guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 lastError = "服务器返回无法解析（http \(code)）"
@@ -195,6 +197,7 @@ final class XiaoZhi: ObservableObject {
             if let act = obj["activation"] as? [String: Any] {
                 let c = (act["code"] as? String) ?? (act["challenge"] as? String) ?? ""
                 if !c.isEmpty {
+                    XZLog("XZ-OTA 未绑定 验证码=\(c)")
                     deviceCode = c
                     statusText = "请登录控制台输入验证码：\(c)"
                 }
@@ -284,8 +287,9 @@ final class XiaoZhi: ObservableObject {
 
         let task = session.webSocketTask(with: req)
         ws = task
+        wsDelegate.host = url.host ?? ""
         task.resume()
-        NSLog("XZ-WS 连接 \(url.host ?? "") \(base)")
+        XZLog("XZ-WS 连接 \(url.host ?? "") token=\(token.isEmpty ? "无" : "有") base=\(base)")
 
         sendText("{\"type\":\"hello\",\"version\": 1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\", \"sample_rate\":16000, \"channels\":1, \"frame_duration\":60}}")
 
@@ -315,7 +319,7 @@ final class XiaoZhi: ObservableObject {
                     break
                 }
             } catch {
-                NSLog("XZ-WS 断开: \(error.localizedDescription)")
+                XZLog("XZ-WS 断开: \(error.localizedDescription) code=\((error as NSError).code) dom=\((error as NSError).domain)")
                 handleDisconnect()
                 return
             }
@@ -346,7 +350,7 @@ final class XiaoZhi: ObservableObject {
 
     private func sendText(_ s: String) {
         ws?.send(.string(s)) { err in
-            if let err = err { NSLog("XZ-WS 发送失败: \(err.localizedDescription)") }
+            if let err = err { XZLog("XZ-WS 发送失败: \(err.localizedDescription)") }
         }
     }
 
@@ -380,7 +384,7 @@ final class XiaoZhi: ObservableObject {
             deviceCode = ""
             sessionId = obj["session_id"] as? String ?? ""
             statusText = "按按钮开始说话"
-            NSLog("XZ-WS 已连接 session=\(sessionId)")
+            XZLog("XZ-WS 已连接 session=\(sessionId)")
 
         case "stt":
             userText = obj["text"] as? String ?? ""
@@ -401,7 +405,7 @@ final class XiaoZhi: ObservableObject {
             if !stoppedByUser { scheduleRetry(8) }
 
         default:
-            NSLog("XZ-WS 收到未知类型: \(type)")
+            XZLog("XZ-WS 收到未知类型: \(type)")
         }
     }
 
@@ -477,7 +481,7 @@ final class XiaoZhi: ObservableObject {
             guard !Task.isCancelled, let self = self else { return }
             if !self.isSpeaking && !self.isCapturing {
                 self.statusText = "没有回应，点按钮重试"
-                NSLog("XZ-WS 12s 无回应，放行")
+                XZLog("XZ-WS 12s 无回应，放行")
             }
         }
     }
@@ -515,5 +519,23 @@ final class XiaoZhi: ObservableObject {
 
     func logState() -> String {
         "connected=\(connected) speaking=\(isSpeaking) capturing=\(isCapturing)"
+    }
+}
+
+
+/// 记录 WebSocket 真实握手/关闭码，用来区分"连不上"与"连上被服务端踢"
+final class WSDelegate: NSObject, URLSessionWebSocketDelegate {
+    var host = ""
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didOpenWithProtocol proto: String?) {
+        XZLog("XZ-WS 握手成功 \(host) proto=\(proto ?? "-")")
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+                    reason: Data?) {
+        let r = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XZLog("XZ-WS 服务端关闭 code=\(closeCode.rawValue) reason=\(r)")
     }
 }

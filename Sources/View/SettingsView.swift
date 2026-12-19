@@ -97,6 +97,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink(destination: DiagView()) {
+                        Text("连接诊断（出问题先看这里）")
+                    }
+                } header: {
+                    Text("诊断")
+                }
+
+                Section {
                     Button("连接 / 重连") { xz.restart() }
                     Button("断开") {
                         xz.stop()
@@ -157,5 +165,47 @@ struct SettingsView: View {
     private func openURL(_ s: String) {
         guard let url = URL(string: s) else { return }
         UIApplication.shared.open(url)
+    }
+}
+
+
+/// 连接诊断：把最近的状态、OTA、握手、关闭码摊开，可一键复制或直接截图
+struct DiagView: View {
+    @EnvironmentObject var xz: XiaoZhi
+    @State private var text = ""
+    @State private var copied = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .textSelection(.enabled)
+            }
+            Divider()
+            HStack(spacing: 12) {
+                Button(copied ? "已复制" : "复制全部") {
+                    UIPasteboard.general.string = text
+                    copied = true
+                }
+                Button("刷新") { text = header() + Diag.dump() }
+            }
+            .padding(12)
+        }
+        .navigationTitle("连接诊断")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { text = header() + Diag.dump() }
+        .onChange(of: xz.statusText) { _ in text = header() + Diag.dump() }
+    }
+
+    private func header() -> String {
+        """
+        App 1.2.0  iOS \(UIDevice.current.systemVersion)
+        MAC=\(xz.macAddr)  绑定码=\(xz.deviceCode.isEmpty ? "（无，设备可能已绑定）" : xz.deviceCode)
+        状态=\(xz.statusText)  已连=\(xz.connected)  服务=\(xz.useTenclass ? "虾哥" : xz.wsAddr)
+        ----------
+        """
     }
 }

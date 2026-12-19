@@ -61,7 +61,7 @@ final class AudioIO {
             try s.setPreferredSampleRate(48000)
             try s.setPreferredIOBufferDuration(0.02)
         } catch {
-            NSLog("XZ-AUDIO 会话配置失败: \(error.localizedDescription)")
+            XZLog("XZ-AUDIO 会话配置失败: \(error.localizedDescription)")
         }
     }
 
@@ -81,9 +81,9 @@ final class AudioIO {
         do {
             try engine.start()
             started = true
-            NSLog("XZ-AUDIO 引擎已启动")
+            XZLog("XZ-AUDIO 引擎已启动")
         } catch {
-            NSLog("XZ-AUDIO 引擎启动失败: \(error.localizedDescription)")
+            XZLog("XZ-AUDIO 引擎启动失败: \(error.localizedDescription)")
         }
     }
 
@@ -97,7 +97,7 @@ final class AudioIO {
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
         guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
-            NSLog("XZ-AUDIO 输入格式不可用（模拟器无麦克风）")
+            XZLog("XZ-AUDIO 输入格式不可用（模拟器无麦克风）")
             return
         }
         inputFormat = fmt
@@ -111,7 +111,7 @@ final class AudioIO {
             self?.handleInput(buffer)
         }
         capturing = true
-        NSLog("XZ-AUDIO 开始采集 in=\(fmt.sampleRate)Hz ch=\(fmt.channelCount)")
+        XZLog("XZ-AUDIO 开始采集 in=\(fmt.sampleRate)Hz ch=\(fmt.channelCount)")
     }
 
     func stopCapture() {
@@ -119,7 +119,7 @@ final class AudioIO {
         engine.inputNode.removeTap(onBus: 0)
         capturing = false
         pending.removeAll(keepingCapacity: true)
-        NSLog("XZ-AUDIO 停止采集")
+        XZLog("XZ-AUDIO 停止采集")
     }
 
     var isCapturing: Bool { capturing }
@@ -209,7 +209,7 @@ final class AudioIO {
         player.stop()
         engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: playFormat)
-        NSLog("XZ-AUDIO 播放采样率切到 \(Int(target))Hz")
+        XZLog("XZ-AUDIO 播放采样率切到 \(Int(target))Hz")
     }
 
     /// 打断：立刻清空已排队的声音。

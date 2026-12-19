@@ -23,7 +23,7 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         guard let data = try? Data(contentsOf: fileURL) else {
-            NSLog("XZ-HTTP 404 \(path)")
+            XZLog("XZ-HTTP 404 \(path)")
             fail(urlSchemeTask, url: url, code: 404)
             return
         }
@@ -36,7 +36,7 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
         urlSchemeTask.didReceive(resp)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()
-        NSLog("XZ-HTTP 200 \(path) \(data.count)B \(mime)")
+        XZLog("XZ-HTTP 200 \(path) \(data.count)B \(mime)")
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
@@ -80,7 +80,7 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
 final class WebLogBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                               didReceive message: WKScriptMessage) {
-        NSLog("XZ-JS \(message.body)")
+        XZLog("XZ-JS \(message.body)")
     }
 
     static let hook = """
@@ -105,19 +105,19 @@ final class WebLogBridge: NSObject, WKScriptMessageHandler {
 
 final class WebCoordinator: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        NSLog("XZ-WEB didFinish")
+        XZLog("XZ-WEB didFinish")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        NSLog("XZ-WEB didFail \(error.localizedDescription)")
+        XZLog("XZ-WEB didFail \(error.localizedDescription)")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        NSLog("XZ-WEB provisionalFail \(error.localizedDescription)")
+        XZLog("XZ-WEB provisionalFail \(error.localizedDescription)")
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        NSLog("XZ-WEB 内容进程被杀，重新加载")
+        XZLog("XZ-WEB 内容进程被杀，重新加载")
         if let url = URL(string: "xz://local/index.html") {
             webView.load(URLRequest(url: url))
         }
