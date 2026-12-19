@@ -57,13 +57,15 @@ final class XiaoZhi: ObservableObject {
     private var ws: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var keepAliveTask: Task<Void, Never>?
-    private var otaPollTask: Task<Void, Never>?
-    private var restartTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
     private var sessionId = ""
     private var token = ""
     private var downRate: Double = 16000
     private var autoRestart = false
     private var started = false
+    private var stoppedByUser = false
+    private var retryScheduled = false
     private var lastAnnouncementTs: Int
 
     init() {
@@ -101,29 +103,35 @@ final class XiaoZhi: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        stoppedByUser = false
         audio.activateSession()
         Task { await ota() }
     }
 
     func restart() {
+        stoppedByUser = false
         teardownSocket()
         Task { await ota() }
     }
 
     func stop() {
+        stoppedByUser = true
+        retryTask?.cancel(); retryTask = nil
+        retryScheduled = false
         audio.shutdown()
         teardownSocket()
+        statusText = "已断开"
     }
 
     /// 点一下麦克风：没连上就先连；正在说话就打断；否则开始/结束聆听。
     func tapMic() {
         if isSpeaking {
             abortSpeaking()
-            if !connected { Task { await ota() } }
             return
         }
         if !connected {
-            Task { await ota() }
+            statusText = "连接服务器…"
+            restart()
             return
         }
         if isCapturing {
@@ -139,10 +147,14 @@ final class XiaoZhi: ObservableObject {
         (useTenclass ? Self.tenclassOTA : otaAddr).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var effectiveWS: String {
+        (useTenclass ? Self.tenclassWS : wsAddr).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func ota() async {
+        guard !stoppedByUser else { return }
         connecting = true
-        statusText = "连接服务器…"
-        lastError = ""
+        if deviceCode.isEmpty { statusText = "连接服务器…" }
 
         guard let url = URL(string: effectiveOTA) else {
             lastError = "OTA 地址不合法"
@@ -175,18 +187,16 @@ final class XiaoZhi: ObservableObject {
                 lastError = "服务器返回无法解析（http \(code)）"
                 statusText = lastError
                 connecting = false
+                scheduleRetry(5)
                 return
             }
 
-            // 绑定提示
+            // 绑定码：显示出来，但不阻断连接尝试（没绑定时服务端会立刻挂断，绑好之后自动连上）
             if let act = obj["activation"] as? [String: Any] {
                 let c = (act["code"] as? String) ?? (act["challenge"] as? String) ?? ""
                 if !c.isEmpty {
                     deviceCode = c
                     statusText = "请登录控制台输入验证码：\(c)"
-                    connecting = false
-                    startActivationPolling()
-                    return
                 }
             }
 
@@ -203,58 +213,55 @@ final class XiaoZhi: ObservableObject {
                 }
             }
 
-            // 版本
+            // 强制更新
             if let fw = obj["firmware"] as? [String: Any],
                let ver = fw["version"] as? String,
                let force = fw["force"] as? Bool, force {
                 alert = NoticeAlert(title: "发现新版本 \(ver)", message: "请更新后再使用。", quitButton: true)
             }
 
-            guard let wsObj = obj["websocket"] as? [String: Any],
-                  let wsURL = wsObj["url"] as? String, !wsURL.isEmpty else {
-                lastError = "服务器未返回语音通道地址"
-                statusText = lastError
+            if let wsObj = obj["websocket"] as? [String: Any],
+               let wsURL = wsObj["url"] as? String, !wsURL.isEmpty {
+                token = wsObj["token"] as? String ?? ""
+                if !connected { connect(wsURL) }
+            } else {
                 connecting = false
-                return
+                if deviceCode.isEmpty {
+                    lastError = "服务器未返回语音通道地址"
+                    statusText = lastError
+                }
+                scheduleRetry(5)
             }
-            token = wsObj["token"] as? String ?? ""
-            deviceCode = ""
-            otaPollTask?.cancel()
-            connect(wsURL)
         } catch {
             lastError = "似乎无法连接服务器：\(error.localizedDescription)"
-            statusText = lastError
+            if deviceCode.isEmpty { statusText = lastError }
             connecting = false
+            scheduleRetry(5)
         }
     }
 
-    private func startActivationPolling() {
-        otaPollTask?.cancel()
-        otaPollTask = Task { [weak self] in
-            for _ in 0..<60 {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                if Task.isCancelled { return }
-                guard let self = self else { return }
-                await self.ota()
-                if self.connected || self.deviceCode.isEmpty { return }
-            }
+    /// 失败/未绑定时的自动重试（3~5 秒一次，直到连上或用户手动断开）
+    private func scheduleRetry(_ seconds: UInt64) {
+        guard !stoppedByUser, !retryScheduled else { return }
+        retryScheduled = true
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            guard let self = self else { return }
+            self.retryScheduled = false
+            if Task.isCancelled || self.stoppedByUser { return }
+            if self.connected { return }
+            await self.ota()
         }
     }
 
     // MARK: - WebSocket
 
-    private var effectiveWS: String {
-        let raw = (useTenclass ? Self.tenclassWS : wsAddr).trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw
-    }
-
     private func connect(_ serverURL: String) {
         teardownSocket()
 
         var base = serverURL
-        if !base.contains("/xiaozhi/v1") && useTenclass {
-            base = Self.tenclassWS
-        }
+        if !base.contains("/xiaozhi/v1") && useTenclass { base = Self.tenclassWS }
         var comps = URLComponents(string: base)
         var items = comps?.queryItems ?? []
         items.append(URLQueryItem(name: "device-id", value: macAddr.uppercased()))
@@ -264,6 +271,7 @@ final class XiaoZhi: ObservableObject {
         guard let url = comps?.url else {
             lastError = "语音通道地址不合法"
             statusText = lastError
+            connecting = false
             return
         }
 
@@ -277,7 +285,7 @@ final class XiaoZhi: ObservableObject {
         let task = session.webSocketTask(with: req)
         ws = task
         task.resume()
-        NSLog("XZ-WS 连接 \(url.host ?? "")\(url.path)")
+        NSLog("XZ-WS 连接 \(url.host ?? "") \(base)")
 
         sendText("{\"type\":\"hello\",\"version\": 1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\", \"sample_rate\":16000, \"channels\":1, \"frame_duration\":60}}")
 
@@ -319,9 +327,13 @@ final class XiaoZhi: ObservableObject {
         isSpeaking = false
         isCapturing = false
         audio.stopCapture()
-        statusText = "连接已断开，点按钮重连"
+        audio.stopPlayback()
         evaluateJS("window.xz && window.xz.setSpeaking(false)")
         teardownSocket()
+        if !stoppedByUser {
+            if deviceCode.isEmpty { statusText = "连接已断开，正在重连…" }
+            scheduleRetry(3)
+        }
     }
 
     private func teardownSocket() {
@@ -329,7 +341,6 @@ final class XiaoZhi: ObservableObject {
         keepAliveTask?.cancel(); keepAliveTask = nil
         ws?.cancel(with: .goingAway, reason: nil)
         ws = nil
-        connected = false
         connecting = false
     }
 
@@ -365,6 +376,8 @@ final class XiaoZhi: ObservableObject {
         case "hello":
             connected = true
             connecting = false
+            retryScheduled = false
+            deviceCode = ""
             sessionId = obj["session_id"] as? String ?? ""
             statusText = "按按钮开始说话"
             NSLog("XZ-WS 已连接 session=\(sessionId)")
@@ -383,8 +396,9 @@ final class XiaoZhi: ObservableObject {
 
         case "goodbye":
             connected = false
-            statusText = "会话结束，点按钮重新连接"
             teardownSocket()
+            statusText = "会话结束，正在重连…"
+            if !stoppedByUser { scheduleRetry(3) }
 
         default:
             NSLog("XZ-WS 收到未知类型: \(type)")
@@ -400,14 +414,12 @@ final class XiaoZhi: ObservableObject {
                let rate = p["sample_rate"] as? Double {
                 downRate = rate
             }
-            restartTask?.cancel()
+            watchdogTask?.cancel()
             isSpeaking = true
             evaluateJS("window.xz && window.xz.setSpeaking(true)")
             statusText = "正在回答…"
         case "sentence_start":
-            if !text.isEmpty {
-                assistantText += text
-            }
+            if !text.isEmpty { assistantText += text }
         case "stop":
             isSpeaking = false
             evaluateJS("window.xz && window.xz.setSpeaking(false)")
@@ -459,8 +471,8 @@ final class XiaoZhi: ObservableObject {
 
     /// 服务器 12 秒没有任何回应就放行按钮，避免界面卡在「正在思考」。
     private func startReplyWatchdog() {
-        restartTask?.cancel()
-        restartTask = Task { [weak self] in
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 12_000_000_000)
             guard !Task.isCancelled, let self = self else { return }
             if !self.isSpeaking && !self.isCapturing {
@@ -477,8 +489,8 @@ final class XiaoZhi: ObservableObject {
     }
 
     private func scheduleAutoListen() {
-        restartTask?.cancel()
-        restartTask = Task { [weak self] in
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
             self?.beginListening()
@@ -501,9 +513,7 @@ final class XiaoZhi: ObservableObject {
         }
     }
 
-    // MARK: - 调试
-
     func logState() -> String {
-        "connected=\(connected) speaking=\(isSpeaking) capturing=\(isCapturing) ws=\(effectiveWS)"
+        "connected=\(connected) speaking=\(isSpeaking) capturing=\(isCapturing)"
     }
 }
