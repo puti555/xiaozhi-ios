@@ -5,6 +5,7 @@ struct MainView: View {
     @State private var showSettings = false
     @State private var showAccount = false
     @State private var showDiag = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -76,7 +77,11 @@ struct MainView: View {
         .onLongPressGesture(minimumDuration: 1.5) { showSettings = true }
         .onAppear {
             model.ensureMicPermission()
-            model.start(server: "")
+            if model.status != .online { model.start(server: "") }
+        }
+        .onChange(of: scenePhase) { phase in
+            // 回前台只在真的断了才重连；正常在线就别动它，避免和后台那条连接互踢。
+            if phase == .active, model.status != .online { model.start(server: "") }
         }
         .sheet(isPresented: $showSettings) { SettingsSheet(model: model) }
         .sheet(isPresented: $showAccount) { AccountSheet(model: model) }

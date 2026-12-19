@@ -129,15 +129,11 @@ final class AppModel: ObservableObject {
         linkStages.removeAll()
         startGen += 1
         let gen = startGen
-        // 只有一条路（安卓版同款）：直连官方 wss，不带 token、不问 OTA。
-        // 连不上就重试同一条；连续失败 3 次才去问 OTA（那是为了拿绑定码，不是换通道）。
-        if otaServer.contains("api.tenclass.net"), reconnectAttempts < 3 {
-            usingMqtt = false
-            preferWs = true
-            NSLog("XZ-LINK direct %@", Self.officialWs)
-            socket.connect(wsUrl: Self.officialWs, token: "")
-            return
-        }
+        // 只留一条路，和安卓版/参考包一模一样：先问 OTA 拿 wss 地址与 token，再连那一条。
+        // 每次连接前先把旧 socket 断干净——两条 socket 同时挂在同一设备上会被服务端互踢，
+        // 表现就是"一直正在重连"，这是之前反复失败的真正原因。
+        socket.disconnect()
+        mqtt.disconnect()
         startOta(gen: gen)
     }
 
@@ -182,7 +178,7 @@ final class AppModel: ObservableObject {
         status = .reconnecting
         lamp = .orange
         reconnectAttempts += 1
-        let delay = min(3.0 * pow(1.6, Double(reconnectAttempts - 1)), 20)
+        let delay = min(2.0 * pow(1.5, Double(reconnectAttempts - 1)), 8)
         let short = detail.count > 46 ? String(detail.prefix(46)) + "…" : detail
         error = "\(short)\n\(Int(delay)) 秒后自动重试"
         NSLog("XZ-RECONNECT #%d in %.1fs detail=%@", reconnectAttempts, delay, detail)
