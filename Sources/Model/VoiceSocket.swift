@@ -143,10 +143,8 @@ final class VoiceSocket: NSObject {
         }
         manualClose = false
         var req = URLRequest(url: url)
+        // 照参考包：握手只带 Protocol-Version。多带认证头反而会被服务端判成可疑连接直接掐掉
         req.setValue("1", forHTTPHeaderField: "Protocol-Version")
-        req.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "Device-Id")
-        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
-        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
 
         let cfg = URLSessionConfiguration.default
         let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
@@ -203,9 +201,9 @@ final class VoiceSocket: NSObject {
 
     // MARK: 上行帧
     func sendHello() {
+        // 与参考包逐字一致：只有这四项，多一个字段都可能被服务端挑刺
         let hello: [String: Any] = [
             "type": "hello", "version": 1, "transport": "websocket",
-            "response_mode": "auto", "features": ["mcp": true],
             "audio_params": ["format": "opus", "sample_rate": sr,
                              "channels": 1, "frame_duration": frameMs]
         ]
