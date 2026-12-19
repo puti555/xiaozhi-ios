@@ -160,7 +160,7 @@ final class MqttVoiceLink {
     func requestSession() {
         queue.async { [weak self] in
             guard let self = self, self.conn != nil else { return }
-            guard Date().timeIntervalSince(self.lastHelloAt) > 1.5 else { return }
+            guard Date().timeIntervalSince(self.lastHelloAt) > 0.4 else { return }
             self.lastHelloAt = Date()
             // 旧 session 已作废：先清掉，免得发出的 listen 还挂着死 id
             self.sessionId = ""

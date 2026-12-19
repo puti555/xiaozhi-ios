@@ -59,6 +59,8 @@ final class AppModel: ObservableObject {
     /// 最近收到的服务端帧类型（诊断用，不含内容）
     @Published var frameLog: [String] = []
     private var lastServerAt = Date()
+    /// 每次收到服务端 hello（= 开了一轮新会话）就 +1，用来判断"新会话到底来没来"
+    private var sessionEpoch = 0
     private var lastVoiceAt = Date.distantPast
 
     /// 默认 OTA 服务器地址：打包前从安卓真机 / 安装包读出解码后的默认地址填入（见 Mac 编译手册 3.1）。
@@ -392,11 +394,11 @@ final class AppModel: ObservableObject {
         // 以前一直上行，喇叭的声音被麦克风收回去，服务器听着像"用户在说话"，
         // 就把自己的回复掐了（关掉 App 里的自动打断也没用，那边是服务端在判）。
         guard status == .online else { return }
-        let busy = speaking || engine.isPlaying
-        if busy {
+        // 只在"小智正在说话"时挡，最长 4 秒。播放器状态一律不参与判定——
+        // 之前拿"有没有在出声"当开关，尾巴一卡住就把上行永久堵死，那正是"说一句就死"。
+        if speaking {
             if uplinkBlockedSince == nil { uplinkBlockedSince = Date() }
-            // 硬上限：卡住超过 12 秒就强制放行，宁可有一点回声，也不能一句都传不上去
-            if let t = uplinkBlockedSince, Date().timeIntervalSince(t) < 12 { return }
+            if let t = uplinkBlockedSince, Date().timeIntervalSince(t) < 4 { return }
         } else {
             uplinkBlockedSince = nil
         }
@@ -413,6 +415,7 @@ final class AppModel: ObservableObject {
         if frameLog.count > 40 { frameLog.removeFirst(frameLog.count - 40) }
         switch type {
         case "hello":
+            sessionEpoch += 1
             directTimer?.invalidate(); directTimer = nil
             if !usingMqtt { socket.setReady(true) }
             if let ap = f["audio_params"] as? [String: Any],
@@ -446,13 +449,13 @@ final class AppModel: ObservableObject {
                 engine.stopMic()
                 lamp = .gray
             } else {
+                // 服务端把这一轮会话作废了。与其猜它认哪条恢复指令，不如整条重来一遍——
+                // 这就是用户点“重新连接”那个动作，百分百能恢复。重连后 hello 会自动再聆听。
+                linkStages.append("上一轮结束，自动续上")
                 listening = true
-                // 会话作废了：一手重开 hello 换新 session，一手补发 listen。
-                // 服务端认哪条都能续上；两条同时到也无害。
-                mqtt.requestSession()
-                sendListen("start")
                 if !engine.running { startMicCapture() }
                 lamp = .pink
+                reopenSession()
             }
         case "stt":
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
@@ -493,6 +496,19 @@ final class AppModel: ObservableObject {
                 armTtsSilenceGuard()
             }
         default: break
+        }
+    }
+
+    /// 会话作废后重新开一轮：先请服务端开新会话（无缝）；1.2 秒内没等到新 hello，
+    /// 就整条重连（等同用户点「重新连接」，一定能恢复）。
+    private func reopenSession() {
+        let epoch = sessionEpoch
+        mqtt.requestSession()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, self.status != .idle else { return }
+            guard self.sessionEpoch == epoch else { return }   // 新会话已经来了
+            NSLog("XZ-REOPEN 没等到新会话，整条重连")
+            self.forceReconnect()
         }
     }
 
@@ -541,8 +557,8 @@ final class AppModel: ObservableObject {
         if status == .online, engine.running, speaking == false {
             if peak > 0.05 { lastVoiceAt = now }
             let silent = now.timeIntervalSince(lastServerAt)
-            if Date().timeIntervalSince(lastVoiceAt) < 6, silent > 20 {
-                NSLog("XZ-HEAL 20s 有声无回应，整条重连")
+            if Date().timeIntervalSince(lastVoiceAt) < 3, silent > 6 {
+                NSLog("XZ-HEAL 6s 有声无回应，整条重连")
                 linkStages.append("自己发现没回应，正在重连…")
                 lastVoiceAt = Date.distantPast
                 lastServerAt = Date()
