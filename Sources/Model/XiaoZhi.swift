@@ -56,6 +56,10 @@ final class XiaoZhi: ObservableObject {
     private var session: URLSession!
     private var ws: URLSessionWebSocketTask?
     private let wsDelegate = WSDelegate()
+    /// 服务端对握手细节（大小写 / 是否带 Authorization）可能挑剔：连续秒断就换一种发法，哪种能稳住就用哪种
+    private var wsVariant = UserDefaults.standard.integer(forKey: "xz.wsVariant")
+    private var quickFailStreak = 0
+    private var openedAt: Date?
     private var receiveTask: Task<Void, Never>?
     private var keepAliveTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -267,7 +271,10 @@ final class XiaoZhi: ObservableObject {
         if !base.contains("/xiaozhi/v1") && useTenclass { base = Self.tenclassWS }
         var comps = URLComponents(string: base)
         var items = comps?.queryItems ?? []
-        items.append(URLQueryItem(name: "device-id", value: macAddr.uppercased()))
+        let queryDeviceId = (wsVariant == 2)
+            ? macAddr.replacingOccurrences(of: ":", with: "").lowercased()
+            : macAddr.uppercased()
+        items.append(URLQueryItem(name: "device-id", value: queryDeviceId))
         items.append(URLQueryItem(name: "client-id", value: DeviceIdentity.shared.clientId))
         if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
         comps?.queryItems = items
@@ -280,7 +287,10 @@ final class XiaoZhi: ObservableObject {
 
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
-        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        // 变体 1/2 只是发送细节差异，协议内容完全一样
+        if wsVariant != 1, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         req.setValue("1", forHTTPHeaderField: "Protocol-Version")
         req.setValue(macAddr.uppercased(), forHTTPHeaderField: "Device-Id")
         req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
@@ -288,8 +298,12 @@ final class XiaoZhi: ObservableObject {
         let task = session.webSocketTask(with: req)
         ws = task
         wsDelegate.host = url.host ?? ""
+        wsDelegate.onOpen = { [weak self] in
+            self?.openedAt = Date()
+            self?.quickFailStreak = 0
+        }
         task.resume()
-        XZLog("XZ-WS 连接 \(url.host ?? "") token=\(token.isEmpty ? "无" : "有") base=\(base)")
+        XZLog("XZ-WS 连接 \(url.host ?? "") token=\(token.isEmpty ? "无" : "有") 变体=\(wsVariant) device-id=\(queryDeviceId)")
 
         sendText("{\"type\":\"hello\",\"version\": 1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\", \"sample_rate\":16000, \"channels\":1, \"frame_duration\":60}}")
 
@@ -335,6 +349,22 @@ final class XiaoZhi: ObservableObject {
         evaluateJS("window.xz && window.xz.setSpeaking(false)")
         teardownSocket()
         if !stoppedByUser {
+            // 秒断（连上不到 2 秒就被掐）连续发生，说明服务端不吃这种握手细节，换一种再试
+            let lived = openedAt.map { Date().timeIntervalSince($0) } ?? -1
+            let quick = openedAt != nil && lived < 2.0
+            openedAt = nil
+            if quick {
+                quickFailStreak += 1
+                if quickFailStreak >= 2 {
+                    wsVariant = (wsVariant + 1) % 3
+                    UserDefaults.standard.set(wsVariant, forKey: "xz.wsVariant")
+                    quickFailStreak = 0
+                    XZLog("XZ-WS 连续秒断，改用握手变体 \(wsVariant)")
+                    statusText = connected ? statusText : (deviceCode.isEmpty ? "连接已断开，正在重连…（换握手方式 \(wsVariant)）" : statusText)
+                    scheduleRetry(2)
+                    return
+                }
+            }
             if deviceCode.isEmpty { statusText = "连接已断开，正在重连…" }
             scheduleRetry(8)
         }
@@ -526,10 +556,12 @@ final class XiaoZhi: ObservableObject {
 /// 记录 WebSocket 真实握手/关闭码，用来区分"连不上"与"连上被服务端踢"
 final class WSDelegate: NSObject, URLSessionWebSocketDelegate {
     var host = ""
+    var onOpen: (() -> Void)?
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didOpenWithProtocol proto: String?) {
         XZLog("XZ-WS 握手成功 \(host) proto=\(proto ?? "-")")
+        onOpen?()
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
