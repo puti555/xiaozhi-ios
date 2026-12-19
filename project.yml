@@ -31,8 +31,8 @@ targets:
         "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(SRCROOT)/vendor/libopus-sim.a"
         PRODUCT_BUNDLE_IDENTIFIER: com.xz.daodao
         PRODUCT_NAME: 小智叨叨
-        MARKETING_VERSION: "10.329"
-        CURRENT_PROJECT_VERSION: "430"
+        MARKETING_VERSION: "10.330"
+        CURRENT_PROJECT_VERSION: "431"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"

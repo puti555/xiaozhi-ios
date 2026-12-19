@@ -71,6 +71,10 @@ final class AppModel: ObservableObject {
     private var preferWs = true
     /// 443 是否已经试过并失败——试过就别再在两个通道之间来回跳
     private var wsTried = false
+    /// 官方地址直连 wss（安卓版同款：不问 OTA、不带 token），失败再退回 OTA 流程
+    private var triedDirectWs = false
+    private var directTimer: Timer?
+    static let officialWs = "wss://api.tenclass.net/xiaozhi/v1/"
     private var activationChallenge = ""
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
@@ -125,6 +129,29 @@ final class AppModel: ObservableObject {
         linkStages.removeAll()
         startGen += 1
         let gen = startGen
+        // 安卓版同款：官方服务器直接连这条 wss，不问 OTA、不带 token。
+        // （问 OTA 的话，已绑定设备只会拿到 MQTT 通道，443 反而被服务器关掉。）
+        if otaServer.contains("api.tenclass.net"), !triedDirectWs {
+            triedDirectWs = true
+            usingMqtt = false
+            preferWs = true
+            directTimer?.invalidate()
+            directTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
+                guard let self = self, !self.stopped, gen == self.startGen else { return }
+                if self.status != .online {
+                    NSLog("XZ-LINK direct-ws 4s 未连上，改走 OTA")
+                    self.socket.disconnect()
+                    self.startOta(gen: gen)
+                }
+            }
+            NSLog("XZ-LINK direct-ws %@", Self.officialWs)
+            socket.connect(wsUrl: Self.officialWs, token: "")
+            return
+        }
+        startOta(gen: gen)
+    }
+
+    private func startOta(gen: Int) {
         OtaService.shared.probe(server: otaServer) { [weak self] res in
             guard let self = self, gen == self.startGen else { return }
             NSLog("XZ-OTA ws=%@ mqtt=%@ act=%@ err=%@", res.wsUrl ?? "-", res.mqtt != nil ? "yes" : "-", res.activationCode ?? "-", res.error ?? "-")
@@ -320,6 +347,7 @@ final class AppModel: ObservableObject {
     func forceReconnect() {
         preferWs = true
         wsTried = false
+        triedDirectWs = false
         socket.disconnect()
         mqtt.disconnect()
         start(server: otaServer)
@@ -349,6 +377,7 @@ final class AppModel: ObservableObject {
         let type = f["type"] as? String ?? ""
         switch type {
         case "hello":
+            directTimer?.invalidate(); directTimer = nil
             if !usingMqtt { socket.setReady(true) }
             if let ap = f["audio_params"] as? [String: Any],
                let sr = ap["sample_rate"] as? Int { downlinkSR = sr }
@@ -575,6 +604,8 @@ extension AppModel: VoiceSocketDelegate {
             // 很多运营商拦 8883 这类非常用端口；大叔版走 443 就没事。
             // 所以 MQTT 建连失败先自动改走 443 WebSocket，别让用户干等。
             if !self.usingMqtt {
+                // 直连阶段失败：交给 4 秒超时定时器统一收尾，避免两条路同时重连。
+                if self.directTimer != nil { return }
                 // WS 建连失败（含被关）：直接改走 MQTT，别让用户干等 20 秒。
                 self.preferWs = false
                 self.linkStages.append("443 通道不通，改走 MQTT 语音通道")
