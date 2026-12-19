@@ -1,0 +1,36 @@
+name: XiaoZhi
+options:
+  bundleIdPrefix: com.huihongcloud
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+targets:
+  XiaoZhi:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      # 形象页要保持 live2d/ 目录结构（代码按 Bundle/live2d/index.html 读）
+      - path: Resources/live2d
+        type: folder
+      - path: Resources
+        excludes:
+          - "Info.plist"
+          - "live2d"
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/opus-bridge.h
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Sources $(SRCROOT)/vendor/opus-include"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "$(SRCROOT)/vendor/libopus-ios.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(SRCROOT)/vendor/libopus-sim.a"
+        PRODUCT_BUNDLE_IDENTIFIER: com.huihongcloud.xiaozhi2
+        PRODUCT_NAME: XiaoZhi
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_BITCODE: "NO"
+        CODE_SIGN_STYLE: Automatic

@@ -1,0 +1,495 @@
+import Foundation
+import SwiftUI
+import WebKit
+
+struct NoticeAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let quitButton: Bool
+}
+
+/// 小智客户端核心：OTA 取配置 → wss 长连接 → Opus 双向语音 → 字幕/动作下发给形象页。
+@MainActor
+final class XiaoZhi: ObservableObject {
+
+    // 官方（虾哥）服务端
+    static let tenclassOTA = "https://api.tenclass.net/xiaozhi/ota/"
+    static let tenclassWS  = "wss://api.tenclass.net/xiaozhi/v1/"
+
+    // MARK: - 设置（持久化）
+
+    @Published var wsAddr: String { didSet { d.set(wsAddr, forKey: "xz.wsAddr") } }
+    @Published var otaAddr: String { didSet { d.set(otaAddr, forKey: "xz.otaAddr") } }
+    @Published var macAddr: String { didSet { d.set(macAddr, forKey: "xz.macAddr") } }
+    @Published var volume: Double {
+        didSet {
+            d.set(volume, forKey: "xz.volume")
+            audio.volume = Float(volume)
+        }
+    }
+    @Published var realTimeMode: Bool { didSet { d.set(realTimeMode, forKey: "xz.realtime") } }
+    @Published var useTenclass: Bool { didSet { d.set(useTenclass, forKey: "xz.tenclass") } }
+    @Published var activationInput: String { didSet { d.set(activationInput, forKey: "xz.activation") } }
+
+    // MARK: - 运行状态
+
+    @Published var connected = false
+    @Published var connecting = false
+    @Published var isSpeaking = false
+    @Published var isCapturing = false
+    @Published var statusText = "按按钮开始说话"
+    @Published var assistantText = ""
+    @Published var userText = ""
+    @Published var emotion = ""
+    @Published var level: Float = 0
+    @Published var deviceCode = ""
+    @Published var showSettings = false
+    @Published var alert: NoticeAlert?
+    @Published var lastError = ""
+
+    weak var webView: WKWebView?
+
+    private let d = UserDefaults.standard
+    private let audio = AudioIO()
+    private let codec = OpusCodec()
+    private var session: URLSession!
+    private var ws: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var keepAliveTask: Task<Void, Never>?
+    private var otaPollTask: Task<Void, Never>?
+    private var restartTask: Task<Void, Never>?
+    private var sessionId = ""
+    private var token = ""
+    private var downRate: Double = 16000
+    private var autoRestart = false
+    private var started = false
+    private var lastAnnouncementTs: Int
+
+    init() {
+        let ud = UserDefaults.standard
+        wsAddr = ud.string(forKey: "xz.wsAddr") ?? Self.tenclassWS
+        otaAddr = ud.string(forKey: "xz.otaAddr") ?? Self.tenclassOTA
+        let savedMac = ud.string(forKey: "xz.macAddr") ?? DeviceIdentity.shared.deviceId
+        macAddr = DeviceIdentity.isValidMac(savedMac) ? savedMac : DeviceIdentity.makeMac()
+        let v = ud.object(forKey: "xz.volume") as? Double
+        volume = v ?? 1.0
+        realTimeMode = (ud.object(forKey: "xz.realtime") as? Bool) ?? true
+        useTenclass = (ud.object(forKey: "xz.tenclass") as? Bool) ?? true
+        activationInput = ud.string(forKey: "xz.activation") ?? ""
+        lastAnnouncementTs = ud.integer(forKey: "xz.announcementTs")
+
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 15
+        cfg.waitsForConnectivity = true
+        session = URLSession(configuration: cfg)
+
+        audio.volume = Float(volume)
+        audio.onFrame = { [weak self] data in
+            Task { @MainActor in self?.sendBinary(data) }
+        }
+        audio.onSpeechEnd = { [weak self] in
+            Task { @MainActor in self?.handleSpeechEnd() }
+        }
+        audio.onLevel = { [weak self] v in
+            Task { @MainActor in self?.level = v }
+        }
+    }
+
+    // MARK: - 对外动作
+
+    func start() {
+        guard !started else { return }
+        started = true
+        audio.activateSession()
+        Task { await ota() }
+    }
+
+    func restart() {
+        teardownSocket()
+        Task { await ota() }
+    }
+
+    func stop() {
+        audio.shutdown()
+        teardownSocket()
+    }
+
+    /// 点一下麦克风：没连上就先连；正在说话就打断；否则开始/结束聆听。
+    func tapMic() {
+        if isSpeaking {
+            abortSpeaking()
+            if !connected { Task { await ota() } }
+            return
+        }
+        if !connected {
+            Task { await ota() }
+            return
+        }
+        if isCapturing {
+            endListening(sendStop: true)
+        } else {
+            beginListening()
+        }
+    }
+
+    // MARK: - OTA
+
+    private var effectiveOTA: String {
+        (useTenclass ? Self.tenclassOTA : otaAddr).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func ota() async {
+        connecting = true
+        statusText = "连接服务器…"
+        lastError = ""
+
+        guard let url = URL(string: effectiveOTA) else {
+            lastError = "OTA 地址不合法"
+            statusText = lastError
+            connecting = false
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("1", forHTTPHeaderField: "Protocol-Version")
+        req.setValue(macAddr.uppercased(), forHTTPHeaderField: "Device-Id")
+        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+        req.setValue("\(lastAnnouncementTs)", forHTTPHeaderField: "Announcement-TimeStamp")
+
+        let body: [String: Any] = [
+            "mac_address": macAddr.uppercased(),
+            "application": ["name": "iOS-Zhh", "version": "1.0.0"],
+            "board": ["type": "ios-zhh-wifi", "ip": "127.0.0.1", "mac": "ff:ff:ff:ff:ff:ff"]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            NSLog("XZ-OTA http=\(code) bytes=\(data.count)")
+
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                lastError = "服务器返回无法解析（http \(code)）"
+                statusText = lastError
+                connecting = false
+                return
+            }
+
+            // 绑定提示
+            if let act = obj["activation"] as? [String: Any] {
+                let c = (act["code"] as? String) ?? (act["challenge"] as? String) ?? ""
+                if !c.isEmpty {
+                    deviceCode = c
+                    statusText = "请登录控制台输入验证码：\(c)"
+                    connecting = false
+                    startActivationPolling()
+                    return
+                }
+            }
+
+            // 公告
+            if let ann = obj["announcement"] as? [String: Any] {
+                let ts = ann["timestamp"] as? Int ?? 0
+                let always = ann["always_show"] as? Bool ?? false
+                let title = ann["title"] as? String ?? "公告"
+                let desc = ann["desc"] as? String ?? ""
+                if (always || ts != lastAnnouncementTs) && !desc.isEmpty {
+                    lastAnnouncementTs = ts
+                    d.set(ts, forKey: "xz.announcementTs")
+                    alert = NoticeAlert(title: title, message: desc, quitButton: false)
+                }
+            }
+
+            // 版本
+            if let fw = obj["firmware"] as? [String: Any],
+               let ver = fw["version"] as? String,
+               let force = fw["force"] as? Bool, force {
+                alert = NoticeAlert(title: "发现新版本 \(ver)", message: "请更新后再使用。", quitButton: true)
+            }
+
+            guard let wsObj = obj["websocket"] as? [String: Any],
+                  let wsURL = wsObj["url"] as? String, !wsURL.isEmpty else {
+                lastError = "服务器未返回语音通道地址"
+                statusText = lastError
+                connecting = false
+                return
+            }
+            token = wsObj["token"] as? String ?? ""
+            deviceCode = ""
+            otaPollTask?.cancel()
+            connect(wsURL)
+        } catch {
+            lastError = "似乎无法连接服务器：\(error.localizedDescription)"
+            statusText = lastError
+            connecting = false
+        }
+    }
+
+    private func startActivationPolling() {
+        otaPollTask?.cancel()
+        otaPollTask = Task { [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { return }
+                guard let self = self else { return }
+                await self.ota()
+                if self.connected || self.deviceCode.isEmpty { return }
+            }
+        }
+    }
+
+    // MARK: - WebSocket
+
+    private var effectiveWS: String {
+        let raw = (useTenclass ? Self.tenclassWS : wsAddr).trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw
+    }
+
+    private func connect(_ serverURL: String) {
+        teardownSocket()
+
+        var base = serverURL
+        if !base.contains("/xiaozhi/v1") && useTenclass {
+            base = Self.tenclassWS
+        }
+        var comps = URLComponents(string: base)
+        var items = comps?.queryItems ?? []
+        items.append(URLQueryItem(name: "device-id", value: macAddr.uppercased()))
+        items.append(URLQueryItem(name: "client-id", value: DeviceIdentity.shared.clientId))
+        if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
+        comps?.queryItems = items
+        guard let url = comps?.url else {
+            lastError = "语音通道地址不合法"
+            statusText = lastError
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.setValue("1", forHTTPHeaderField: "Protocol-Version")
+        req.setValue(macAddr.uppercased(), forHTTPHeaderField: "Device-Id")
+        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+
+        let task = session.webSocketTask(with: req)
+        ws = task
+        task.resume()
+        NSLog("XZ-WS 连接 \(url.host ?? "")\(url.path)")
+
+        sendText("{\"type\":\"hello\",\"version\": 1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\", \"sample_rate\":16000, \"channels\":1, \"frame_duration\":60}}")
+
+        receiveTask = Task { [weak self] in
+            await self?.receiveLoop()
+        }
+        keepAliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if Task.isCancelled { return }
+                self?.ws?.sendPing { _ in }
+            }
+        }
+    }
+
+    private func receiveLoop() async {
+        while !Task.isCancelled {
+            guard let ws = ws else { return }
+            do {
+                let msg = try await ws.receive()
+                switch msg {
+                case .string(let s):
+                    handleJSON(s)
+                case .data(let data):
+                    handleAudio(data)
+                @unknown default:
+                    break
+                }
+            } catch {
+                NSLog("XZ-WS 断开: \(error.localizedDescription)")
+                handleDisconnect()
+                return
+            }
+        }
+    }
+
+    private func handleDisconnect() {
+        connected = false
+        isSpeaking = false
+        isCapturing = false
+        audio.stopCapture()
+        statusText = "连接已断开，点按钮重连"
+        evaluateJS("window.xz && window.xz.setSpeaking(false)")
+        teardownSocket()
+    }
+
+    private func teardownSocket() {
+        receiveTask?.cancel(); receiveTask = nil
+        keepAliveTask?.cancel(); keepAliveTask = nil
+        ws?.cancel(with: .goingAway, reason: nil)
+        ws = nil
+        connected = false
+        connecting = false
+    }
+
+    private func sendText(_ s: String) {
+        ws?.send(.string(s)) { err in
+            if let err = err { NSLog("XZ-WS 发送失败: \(err.localizedDescription)") }
+        }
+    }
+
+    private func sendJSON(_ obj: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: data, encoding: .utf8) else { return }
+        sendText(s)
+    }
+
+    private func sendBinary(_ data: Data) {
+        guard connected else { return }
+        ws?.send(.data(data)) { _ in }
+    }
+
+    // MARK: - 下行消息
+
+    private func handleAudio(_ packet: Data) {
+        audio.play(opus: packet, codec: codec, sampleRate: downRate)
+    }
+
+    private func handleJSON(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let type = obj["type"] as? String ?? ""
+
+        switch type {
+        case "hello":
+            connected = true
+            connecting = false
+            sessionId = obj["session_id"] as? String ?? ""
+            statusText = "按按钮开始说话"
+            NSLog("XZ-WS 已连接 session=\(sessionId)")
+            if realTimeMode { beginListening() }
+
+        case "stt":
+            userText = obj["text"] as? String ?? ""
+
+        case "tts":
+            handleTTS(obj)
+
+        case "llm":
+            handleLLM(obj)
+
+        case "iot", "mcp":
+            break
+
+        case "goodbye":
+            connected = false
+            statusText = "会话结束，点按钮重新连接"
+            teardownSocket()
+
+        default:
+            NSLog("XZ-WS 收到未知类型: \(type)")
+        }
+    }
+
+    private func handleTTS(_ obj: [String: Any]) {
+        let state = obj["state"] as? String ?? ""
+        let text = obj["text"] as? String ?? ""
+        switch state {
+        case "start":
+            if let p = obj["audio_params"] as? [String: Any],
+               let rate = p["sample_rate"] as? Double {
+                downRate = rate
+            }
+            isSpeaking = true
+            evaluateJS("window.xz && window.xz.setSpeaking(true)")
+            statusText = "正在回答…"
+        case "sentence_start":
+            if !text.isEmpty {
+                assistantText += text
+            }
+        case "stop":
+            isSpeaking = false
+            evaluateJS("window.xz && window.xz.setSpeaking(false)")
+            statusText = "按按钮开始说话"
+            if realTimeMode, autoRestart {
+                autoRestart = false
+                scheduleAutoListen()
+            }
+        default:
+            break
+        }
+    }
+
+    private func handleLLM(_ obj: [String: Any]) {
+        let emo = obj["emotion"] as? String ?? ""
+        if !emo.isEmpty {
+            emotion = emo
+            evaluateJS("window.xz && window.xz.motion('TapBody')")
+        }
+        if let t = obj["text"] as? String, !t.isEmpty {
+            assistantText += t
+        }
+    }
+
+    // MARK: - 聆听
+
+    private func beginListening() {
+        guard connected, !isCapturing else { return }
+        sessionId = ""
+        assistantText = ""
+        userText = ""
+        audio.stopPlayback()
+        isCapturing = true
+        statusText = "请说话…"
+        sendJSON(["type": "listen", "state": "start", "mode": realTimeMode ? "realtime" : "manual"])
+        audio.startCapture()
+    }
+
+    private func endListening(sendStop: Bool) {
+        guard isCapturing else { return }
+        audio.stopCapture()
+        isCapturing = false
+        if sendStop {
+            sendJSON(["type": "listen", "state": "stop"])
+        }
+        statusText = "正在思考…"
+    }
+
+    private func handleSpeechEnd() {
+        guard isCapturing else { return }
+        autoRestart = true
+        endListening(sendStop: true)
+    }
+
+    private func scheduleAutoListen() {
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.beginListening()
+        }
+    }
+
+    private func abortSpeaking() {
+        audio.stopPlayback()
+        isSpeaking = false
+        evaluateJS("window.xz && window.xz.setSpeaking(false)")
+        sendJSON(["type": "abort"])
+        if connected { beginListening() }
+    }
+
+    // MARK: - 形象页
+
+    func evaluateJS(_ js: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    // MARK: - 调试
+
+    func logState() -> String {
+        "connected=\(connected) speaking=\(isSpeaking) capturing=\(isCapturing) ws=\(effectiveWS)"
+    }
+}

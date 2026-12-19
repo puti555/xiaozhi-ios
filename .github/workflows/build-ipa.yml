@@ -1,0 +1,105 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [v2, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: 素材检查
+        run: |
+          set -e
+          for f in Resources/Info.plist \
+                   Resources/live2d/index.html \
+                   Resources/live2d/lib/pixi.min.js \
+                   Resources/live2d/lib/cubism4.min.js \
+                   Resources/live2d/lib/live2dcubismcore.min.js \
+                   Resources/live2d/Hiyori/Hiyori.model3.json \
+                   project.yml; do
+            [ -f "$f" ] || { echo "::error::缺少 $f"; exit 1; }
+          done
+          echo "形象素材 $(find Resources/live2d -type f | wc -l | tr -d ' ') 个文件"
+
+      - name: 装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 编译 libopus
+        run: bash scripts/build_opus.sh
+
+      - name: 生成工程
+        run: xcodegen generate
+
+      - name: 模拟器编译
+        run: |
+          set -o pipefail
+          xcodebuild -project XiaoZhi.xcodeproj -scheme XiaoZhi \
+            -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build | tail -30
+
+      - name: 模拟器启动自检 + 截图
+        run: |
+          set -euo pipefail
+          APP=$(find build-sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          [ -n "$APP" ] || { echo "::error::没有产出模拟器 .app"; exit 1; }
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          for rt,devs in sorted(d.items()):
+              if 'iOS-' not in rt: continue
+              for x in devs:
+                  if x.get('isAvailable') and 'iPhone' in x['name']:
+                      print(x['udid']); sys.exit(0)
+          ")
+          echo "模拟器 $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b || true
+          xcrun simctl install "$UDID" "$APP"
+          (xcrun simctl launch --console-pty "$UDID" com.huihongcloud.xiaozhi2 > run.log 2>&1 &) || true
+          sleep 25
+          echo "---- 运行输出 ----"; tail -60 run.log || true
+          xcrun simctl io "$UDID" screenshot sim-home.png || true
+          ls -l sim-home.png || true
+          if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q xiaozhi2; then
+            echo "✅ 首屏起来了，没有闪退"
+          else
+            echo "❌ 启动即退出，下面是崩溃报告"
+            for f in ~/Library/Logs/DiagnosticReports/*.ips; do
+              [ -f "$f" ] && { echo "=== $f ==="; head -c 3000 "$f"; echo; }
+            done
+            exit 1
+          fi
+
+      - name: 打未签名 IPA
+        run: |
+          chmod +x scripts/build_ipa.sh
+          bash scripts/build_ipa.sh
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaozhi-ipa-${{ github.run_number }}
+          path: build/XiaoZhi-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: 上传首屏截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-shot-${{ github.run_number }}
+          path: |
+            sim-home.png
+            run.log
+          if-no-files-found: ignore

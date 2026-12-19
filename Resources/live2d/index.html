@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Live2D</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000000;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  canvas { display: block; background-color: transparent; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 34%;
+    text-align: center; color: rgba(255,255,255,0.28);
+    font: 13px/1.6 -apple-system, "PingFang SC", sans-serif;
+    pointer-events: none; transition: opacity .4s;
+  }
+</style>
+<script src="lib/pixi.min.js"></script>
+<script src="lib/live2dcubismcore.min.js"></script>
+<script src="lib/cubism4.min.js"></script>
+</head>
+<body>
+<div id="hint">加载形象中…</div>
+<script>
+/* ------------------------------------------------------------------
+   小智 形象页
+   与原生层的约定（原生 evaluateJavaScript 调用）：
+     window.xz.setSpeaking(true/false)   说话时口型起伏
+     window.xz.motion('TapBody')         触发的动作组
+     window.xz.expression('id')          表情
+     window.xz.ready                     模型就绪标志
+   ------------------------------------------------------------------ */
+(function () {
+  var app, model, speaking = false, t0 = 0, ready = false;
+
+  window.xz = {
+    ready: false,
+    setSpeaking: function (v) { speaking = !!v; },
+    motion: function (group, index) {
+      if (!model) return;
+      try {
+        group = group || 'TapBody';
+        if (index === undefined || index === null) model.motion(group);
+        else model.motion(group, Number(index));
+      } catch (e) { console.log('motion fail: ' + e); }
+    },
+    expression: function (name) {
+      if (!model || !name) return;
+      try { model.expression(String(name)); } catch (e) { console.log('expr fail: ' + e); }
+    },
+    resetExpression: function () {
+      if (!model) return;
+      try { model.internalModel.motionManager.expressionManager.resetExpression(); } catch (e) {}
+    },
+    setScale: function (s) { if (model) { model.scale.set(Number(s) || 1); } }
+  };
+
+  var hint = document.getElementById('hint');
+
+  function fit() {
+    if (!model) return;
+    var w = window.innerWidth, h = window.innerHeight;
+    // 以「高度铺满」为基准，宽度不超出屏幕，避免裁到手臂
+    var sw = w / model.width, sh = h / model.height;
+    var s = Math.min(sw, sh);
+    model.scale.set(s);
+    model.x = w / 2;
+    model.y = h;                       // 脚底贴底
+    model.pivot.y = model.height;      // 以底部为锚点
+  }
+
+  function boot() {
+    app = new PIXI.Application({
+      transparent: true,
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 3),
+      width: window.innerWidth,
+      height: window.innerHeight,
+      backgroundAlpha: 0
+    });
+    document.body.appendChild(app.view);
+
+    PIXI.live2d.Live2DModel.from('Hiyori/Hiyori.model3.json', { autoInteract: false })
+      .then(function (m) {
+        model = m;
+        app.stage.addChild(model);
+        fit();
+        hint.style.opacity = 0;
+        window.xz.ready = true;
+
+        // 口型：说话时按正弦起伏驱动 ParamMouthOpenY（与原包一致）
+        var core = model.internalModel.coreModel;
+        model.internalModel.on('beforeModelUpdate', function () {
+          if (!speaking) return;
+          t0 += 1 / 60;
+          var v = Math.abs(Math.sin(8 * t0)) * 0.8;
+          try { core.setParameterValueById('ParamMouthOpenY', v); } catch (e) {}
+        });
+
+        // 常态：循环 Idle 动作组
+        try { model.motion('Idle'); } catch (e) {}
+        model.on('hit', function (areas) {
+          try { model.motion('TapBody'); } catch (e) {}
+        });
+      })
+      .catch(function (e) {
+        hint.textContent = '形象加载失败';
+        console.log('model load fail: ' + e);
+      });
+
+    window.addEventListener('resize', function () {
+      if (!app) return;
+      app.renderer.resize(window.innerWidth, window.innerHeight);
+      fit();
+    });
+  }
+
+  if (document.readyState === 'complete') boot();
+  else window.addEventListener('load', boot);
+
+  // 兜底心跳：万一模型静默失败，界面不至于一直白屏
+  setTimeout(function () {
+    if (!window.xz.ready && hint) hint.textContent = '形象未就绪（可继续语音对话）';
+  }, 12000);
+})();
+</script>
+</body>
+</html>
