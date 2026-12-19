@@ -49,6 +49,9 @@ final class AppModel: ObservableObject {
     @Published var rxPackets = 0
     @Published var playFrames = 0
     @Published var lastDrop = ""
+    /// UDP 原始包（收到就算）/ 头不合法包，用来区分「没到」和「到了解不开」
+    @Published var udpRaw = 0
+    @Published var udpBad = 0
     /// 网络自检
     let diag = NetDiagnostics.shared
 
@@ -66,6 +69,8 @@ final class AppModel: ObservableObject {
     /// 链路策略：照参考包（大叔版）——只走 wss 443，音频也从 WebSocket 二进制回来。
     /// 那个包里没有任何 UDP 代码；我们之前走 MQTT + UDP，文字能到、声音到不了。
     private var preferWs = true
+    /// 443 是否已经试过并失败——试过就别再在两个通道之间来回跳
+    private var wsTried = false
     private var activationChallenge = ""
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
@@ -135,6 +140,7 @@ final class AppModel: ObservableObject {
                 self.fallbackWsToken = res.token
                 self.sessionToken = res.token
                 self.usingMqtt = false
+                self.wsTried = true
                 NSLog("XZ-LINK ws-only %@", ws)
                 self.socket.connect(wsUrl: ws, token: res.token)
             } else if let mq = res.mqtt {
@@ -293,6 +299,7 @@ final class AppModel: ObservableObject {
         let vol = String(format: "%.2f", micPeak)
         var line = "\(mic) · 已传 \(micFrames) 段 · 音量 \(vol) · 识别 \(sttCount) 次"
         line += " · 收 \(rxPackets) 包 · 播 \(playFrames) 帧"
+        if usingMqtt { line += " · UDP \(udpRaw)原始/\(udpBad)坏" }
         if playFrames == 0, !lastDrop.isEmpty { line += " · \(lastDrop)" }
         return line
     }
@@ -312,6 +319,7 @@ final class AppModel: ObservableObject {
     /// 按住约 2s：强制重连。
     func forceReconnect() {
         preferWs = true
+        wsTried = false
         socket.disconnect()
         mqtt.disconnect()
         start(server: otaServer)
@@ -425,11 +433,15 @@ final class AppModel: ObservableObject {
         let peak = engine.lastPeak
         let play = engine.playFrames
         let drop = engine.lastDrop
+        let raw = mqtt.rawRx
+        let bad = mqtt.badHeader
         DispatchQueue.main.async {
             self.micFrames = frames
             self.micPeak = peak
             self.playFrames = play
             self.lastDrop = drop
+            self.udpRaw = raw
+            self.udpBad = bad
         }
     }
 
@@ -546,7 +558,12 @@ extension AppModel: VoiceSocketDelegate {
             self.speaking = false
             self.listening = false
             guard !self.stopped, self.pendingCode.isEmpty else { return }
-            // 官方 WS 通道会以 1005 关闭；MQTT 通道偶发被踢也走这里，统一退避重连。
+            // 443 一旦被服务器关掉，就别再死磕它：这台设备服务器只认 MQTT。
+            // 以前这里不改策略，重连还是 WS，结果一直「Socket 未连接」空转。
+            if !self.usingMqtt {
+                self.preferWs = false
+                self.linkStages.append("443 通道被关闭，改走 MQTT 语音通道")
+            }
             self.scheduleReconnect(detail: "断开 \(code)")
         }
     }
@@ -557,7 +574,15 @@ extension AppModel: VoiceSocketDelegate {
             guard !self.stopped, self.pendingCode.isEmpty else { return }
             // 很多运营商拦 8883 这类非常用端口；大叔版走 443 就没事。
             // 所以 MQTT 建连失败先自动改走 443 WebSocket，别让用户干等。
-            if self.usingMqtt, !self.preferWs, !self.fallbackWsUrl.isEmpty {
+            if !self.usingMqtt {
+                // WS 建连失败（含被关）：直接改走 MQTT，别让用户干等 20 秒。
+                self.preferWs = false
+                self.linkStages.append("443 通道不通，改走 MQTT 语音通道")
+                NSLog("XZ-FALLBACK → MQTT")
+                self.scheduleReconnect(detail: message)
+                return
+            }
+            if self.usingMqtt, !self.preferWs, !self.wsTried, !self.fallbackWsUrl.isEmpty {
                 self.preferWs = true
                 self.usingMqtt = false
                 self.linkStages.append("8883 不通，改走 443 通道再试")

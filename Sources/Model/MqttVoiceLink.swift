@@ -465,9 +465,20 @@ final class MqttVoiceLink {
         }
     }
 
+    /// 诊断：UDP 原始数据报数 / 头不合法数
+    private(set) var rawRx = 0
+    private(set) var badHeader = 0
+
     private func handleDatagramLocked(_ data: Data) {
+        rawRx += 1
         let d = [UInt8](data)
-        guard d.count > 16, d[0] == 0x01 else { return }
+        guard d.count > 16, d[0] == 0x01 else {
+            badHeader += 1
+            if badHeader <= 3 {
+                NSLog("XZ-UDP BADHEADER n=%d len=%d b0=%02x", badHeader, d.count, d.first ?? 0)
+            }
+            return
+        }
         let plen = (Int(d[2]) << 8) | Int(d[3])
         guard d.count >= 16 + plen, plen > 0 else { return }
         let seqIn = (UInt32(d[12]) << 24) | (UInt32(d[13]) << 16) | (UInt32(d[14]) << 8) | UInt32(d[15])
