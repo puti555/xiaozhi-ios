@@ -100,10 +100,21 @@ jobs:
           printf '%s\n' "$LOGS" | grep -E 'XZ-(OTA|MQTT|UDP|AUDIO|PLAY|SELFTEST)' | grep -v 'XZ-ALIVE' | cut -c1-170 | tail -40 || true
           echo "---- 服务端回帧（stt/tts/llm） ----"
           printf '%s\n' "$LOGS" | grep -E 'XZ-MQTT FRAME' | cut -c1-170 | tail -12 || true
-          if [[ "$LOGS" == *"XZ-MQTT HELLO"* ]]; then echo "✅ MQTT 连上并收到 server hello"; else echo "::error::MQTT 握手没通过"; exit 1; fi
-          if [[ "$LOGS" == *"XZ-UDP READY"* ]]; then echo "✅ UDP 语音通道已就绪"; else echo "::error::UDP 通道没起来"; exit 1; fi
-          if [[ "$LOGS" == *'"type":"stt"'* ]]; then echo "✅ 自检语音上行被服务端识别（stt 回来了）"; else echo "::error::stt 没回来，上行语音没被识别"; exit 1; fi
-          if [[ "$LOGS" == *"XZ-UDP RX"* ]]; then echo "✅ 下行加密语音包已解密收到"; else echo "::error::没收到下行语音包"; exit 1; fi
+          # 测试设备是否仍在该账号下绑定：OTA 回绑定码就是未绑定。
+          # 未绑定时服务器不给语音，链路断言跳过，但启动/存活必须过——出包不能被账号状态卡死。
+          UNBOUND=0
+          if printf '%s\n' "$LOGS" | grep -qE 'XZ-OTA .*act=[0-9]+'; then UNBOUND=1; fi
+          if [ "$UNBOUND" = "1" ]; then
+            echo "⚠️ 测试设备未绑定（服务器回了绑定码），跳过 MQTT/UDP/stt 断言"
+            if printf '%s\n' "$LOGS" | grep -q "XZ-ACT ok=0 http=202"; then
+              echo "✅ 绑定轮询在工作（等待控制台确认）"
+            fi
+          else
+            if [[ "$LOGS" == *"XZ-MQTT HELLO"* ]]; then echo "✅ MQTT 连上并收到 server hello"; else echo "::error::MQTT 握手没通过"; exit 1; fi
+            if [[ "$LOGS" == *"XZ-UDP READY"* ]]; then echo "✅ UDP 语音通道已就绪"; else echo "::error::UDP 通道没起来"; exit 1; fi
+            if [[ "$LOGS" == *'"type":"stt"'* ]]; then echo "✅ 自检语音上行被服务端识别（stt 回来了）"; else echo "::error::stt 没回来，上行语音没被识别"; exit 1; fi
+            if [[ "$LOGS" == *"XZ-UDP RX"* ]]; then echo "✅ 下行加密语音包已解密收到"; else echo "::error::没收到下行语音包"; exit 1; fi
+          fi
           ALIVE=$(printf '%s\n' "$LOGS" | grep -oE 'XZ-ALIVE [0-9]+' | tail -1 | awk '{print $2}' || true)
           echo "最新心跳 XZ-ALIVE=${ALIVE} ，每 2 秒一次，>=4 说明活过 8 秒以上"
           if [ -n "$ALIVE" ] && [ "$ALIVE" -ge 12 ]; then
