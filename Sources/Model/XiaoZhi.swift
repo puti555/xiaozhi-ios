@@ -483,7 +483,7 @@ final class XiaoZhi: ObservableObject {
     }
 
     private func handleSpeechEnd() {
-        guard isCapturing else { return }
+        guard isCapturing, !isSpeaking else { return }
         autoRestart = true
         endListening(sendStop: true)
     }

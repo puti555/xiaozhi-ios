@@ -51,9 +51,12 @@ final class AudioIO {
     func activateSession() {
         let s = AVAudioSession.sharedInstance()
         do {
+            // 实测能出声的组合：playAndRecord + default 模式 + 强制扬声器。
+            // 不用 gameChat / voice-processing：那条路会把输出整条接管，表现为「有字幕没声音」。
             try s.setCategory(.playAndRecord,
-                              mode: .gameChat,
+                              mode: .default,
                               options: [.defaultToSpeaker, .allowBluetooth])
+            try s.overrideOutputAudioPort(.speaker)
             try s.setActive(true)
             try s.setPreferredSampleRate(48000)
             try s.setPreferredIOBufferDuration(0.02)
@@ -72,6 +75,9 @@ final class AudioIO {
         engine.connect(player, to: engine.mainMixerNode, format: playFormat)
         player.volume = volume
         engine.prepare()
+        if engine.inputNode.isVoiceProcessingEnabled {
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        }
         do {
             try engine.start()
             started = true
