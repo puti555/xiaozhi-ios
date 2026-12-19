@@ -72,11 +72,13 @@ final class AudioEngine {
     func attach(codec: AudioCodec) { self.codec = codec }
 
     /// 播放节点固定按 48k 单声道接进混音器（只挂一次）。
+    private var usePlayerNode = false
+    private let playFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+
     private func ensurePlayerAttached() {
         if !playerAttached {
             engine.attach(playerNode)
-            engine.connect(playerNode, to: engine.mainMixerNode,
-                           format: AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1))
+            engine.connect(playerNode, to: engine.mainMixerNode, format: playFormat)
             playerAttached = true
         }
     }
@@ -120,23 +122,24 @@ final class AudioEngine {
                 "麦克风权限被关闭了。到 设置 → 隐私与安全性 → 麦克风 里把「小智叨叨」打开，再点麦克风"])
         }
         // 对齐参考：PlayAndRecord + GameChat，允许蓝牙，默认扬声器出音。
+        // 照参考包：PlayAndRecord + GameChat + 系统 voice-processing（回声消除/降噪）。
+        // 不消回声就只能半双工——一插话就被自己的声音顶掉，打断也就永远做不出来。
         try session.setCategory(.playAndRecord,
-                                mode: .default,
+                                mode: .gameChat,
                                 options: [.allowBluetooth, .defaultToSpeaker])
         try session.overrideOutputAudioPort(.speaker)
         try session.setActive(true)
 
         let input = engine.inputNode
-        // 不再开系统 voice-processing：它会把输出也接管掉，导致"帧在播、喇叭没声"。
-        // 采集走标准 installTap（硬件格式 + 2 的幂缓冲），播放走独立引擎，两不相干。
-        if input.isVoiceProcessingEnabled {
-            do { try input.setVoiceProcessingEnabled(false) } catch {
-                NSLog("XZ-MIC VP 关闭失败 %@", error.localizedDescription)
-            }
+        // 开启系统回声消除：喇叭放出来的声音不再被当成"用户在说话"。
+        if !input.isVoiceProcessingEnabled {
+            do { try input.setVoiceProcessingEnabled(true) }
+            catch { NSLog("XZ-MIC VP 开启失败 %@", error.localizedDescription) }
         }
 
-        // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
+        // 播放器接进引擎（与采集同一套，AEC 才拿得到回声参考信号）；只挂一次。
         ensurePlayerAttached()
+        ensureOutputRouted()
         // 采集不需要把输入接进音频图（那是 voice-processing 的做法），tap 会自己拉流。
         let inFmt = input.outputFormat(forBus: 0)
         NSLog("XZ-MIC 输入格式 %dch@%.0f", inFmt.channelCount, inFmt.sampleRate)
@@ -176,6 +179,8 @@ final class AudioEngine {
         engine.prepare()
         try engine.start()
         playerNode.play()
+        usePlayerNode = engine.isRunning && engine.outputNode.inputFormat(forBus: 0).channelCount > 0
+        NSLog("XZ-MIC PLAY-PATH %@", usePlayerNode ? "playerNode" : "fallback")
         ensureOutEngine()
         running = true
         scheduleNoDataProbe()
@@ -315,13 +320,19 @@ final class AudioEngine {
     }
 
     /// 下行是否正在出声（说话或还有块在播）——播放期间不上行，避免自己的声音被服务器当成用户说话。
-    var isPlaying: Bool { pcmOut.isActive }
+    /// 系统回声消除是否真的开着：开着才能全双工（边播边听、随时插话）
+    var voiceProcessingOn: Bool { engine.inputNode.isVoiceProcessingEnabled }
+
+    var isPlaying: Bool { (usePlayerNode && playerNode.isPlaying) || pcmOut.isActive }
 
     /// 关掉打断时清零计数，避免残留计数一开就误触
     func bargeLevelReset() { bargeFrameCount = 0 }
 
     /// 立刻掐掉正在播和排队的声音（打断 / 收尾用）。
-    func stopPlayback() { pcmOut.stop() }
+    func stopPlayback() {
+        if playerNode.isPlaying { playerNode.stop() }
+        pcmOut.stop()
+    }
 
     func stopMic() {
         probeGen += 1
@@ -358,7 +369,16 @@ final class AudioEngine {
         guard let pcm = codec.decode(opus: opus, sampleRate: sampleRate) else {
             lastDrop = "解码失败 \(opus.count)B@\(sampleRate)"; return
         }
-        // 唯一播放通道：AVAudioPlayer 逐块播 PCM，最稳，不依赖音频图。
+        // 主通道：直接排进 playerNode，块与块首尾相接，不会有拼接的咔哒声。
+        if usePlayerNode, engine.isRunning, let buf = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) {
+            if !playerNode.isPlaying { playerNode.play() }
+            playerNode.scheduleBuffer(buf, completionHandler: nil)
+            playFrames &+= 1
+            playCount &+= 1
+            if playCount == 1 || playCount % 50 == 0 { NSLog("XZ-PN ENQ n=%d", playCount) }
+            return
+        }
+        // 兜底：逐块播（引擎起不来时才走这里）
         if !pcmOut.start(sampleRate: sampleRate) {
             lastDrop = pcmOut.lastError.isEmpty ? "声音出不来" : pcmOut.lastError
             return
@@ -396,9 +416,10 @@ final class AudioEngine {
         let rms = Self.rms(pcm)
         // 喇叭在响的时候，麦克风会把自己的声音收回来（回声），
         // 这时门槛抬高、要求连续更久，避免小智被自己的声音打断。
-        let playing = pcmOut.isActive
-        let threshold = playing ? max(rmsThreshold * 3.5, 0.30) : rmsThreshold
-        let needFrames = playing ? bargeHoldFrames * 3 : bargeHoldFrames
+        // 回声已经被系统消掉，播放时只需略高一点，不能抬到几乎打不断
+        let playing = isPlaying
+        let threshold = playing ? max(rmsThreshold * 1.6, 0.12) : rmsThreshold
+        let needFrames = playing ? max(2, bargeHoldFrames) : bargeHoldFrames
         if rms >= threshold {
             bargeFrameCount += 1
             if bargeFrameCount >= needFrames {

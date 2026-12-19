@@ -394,9 +394,9 @@ final class AppModel: ObservableObject {
         // 以前一直上行，喇叭的声音被麦克风收回去，服务器听着像"用户在说话"，
         // 就把自己的回复掐了（关掉 App 里的自动打断也没用，那边是服务端在判）。
         guard status == .online else { return }
-        // 只在"小智正在说话"时挡，最长 4 秒。播放器状态一律不参与判定——
-        // 之前拿"有没有在出声"当开关，尾巴一卡住就把上行永久堵死，那正是"说一句就死"。
-        if speaking {
+        // 回声消除开着就全双工：小智说话时也照常上行，你随时插话它才听得见、才打得断。
+        // 只有 AEC 没起来的极端情况才退回半双工（最多挡 4 秒）。
+        if speaking, !engine.voiceProcessingOn {
             if uplinkBlockedSince == nil { uplinkBlockedSince = Date() }
             if let t = uplinkBlockedSince, Date().timeIntervalSince(t) < 4 { return }
         } else {
@@ -551,7 +551,7 @@ final class AppModel: ObservableObject {
         let peak = engine.lastPeak
         let play = engine.playFrames
         let drop = engine.lastDrop
-        engine.bargeEnabled = PreferencesStore.shared.autoBarge
+        engine.bargeEnabled = PreferencesStore.shared.autoBarge || mode == .realtime
         // 自愈：麦克风明显在进人声，服务器 20 秒一点回应都没有 —— 这条链路已经死了
         // （会话作废 / 上行被堵 / 端口失效都表现成这样），自己重来一遍，别让用户点。
         if status == .online, engine.running, speaking == false {
