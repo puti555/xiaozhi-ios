@@ -64,11 +64,23 @@ struct MainView: View {
                 }
 
                 MicButton(model: model)
-                    .padding(.bottom, 36)
+                    .padding(.bottom, 6)
+
+                if !model.liveLine.isEmpty {
+                    Text(model.liveLine)
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.42))
+                        .padding(.bottom, 26)
+                } else {
+                    Spacer().frame(height: 26)
+                }
             }
         }
         .onLongPressGesture(minimumDuration: 1.5) { showSettings = true }
-        .onAppear { model.start(server: "") }
+        .onAppear {
+            model.ensureMicPermission()
+            model.start(server: "")
+        }
         .sheet(isPresented: $showSettings) { SettingsSheet(model: model) }
         .sheet(isPresented: $showAccount) { AccountSheet(model: model) }
         .sheet(isPresented: $showDiag) { DiagSheet(model: model) }

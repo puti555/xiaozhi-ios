@@ -38,6 +38,11 @@ final class AudioEngine {
     private var playerAttached = false
 
     private(set) var running = false
+    /// 诊断用：已上行帧数 / 最近一秒麦克风峰值（0–1）
+    private(set) var framesSent = 0
+    private(set) var lastPeak: Double = 0
+    private var peakWindow: Double = 0
+    private var logCountdown = 0
 
     /// 打断连续达标帧数（1–12，每帧约 60ms），越多越不容易误触（对齐安卓 bargeHoldFrames）。
     var bargeHoldFrames: Int = 3
@@ -70,6 +75,11 @@ final class AudioEngine {
     func startMic(onFrame: @escaping (Data) -> Void) throws {
         if running { return }
         let session = AVAudioSession.sharedInstance()
+        // 权限没给就别硬开：直接给一句用户看得懂的话，不然后面全是"没反应"。
+        if session.recordPermission == .denied {
+            throw NSError(domain: "AudioEngine", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                "麦克风权限被关闭了。到 设置 → 隐私与安全性 → 麦克风 里把「小智叨叨」打开，再点麦克风"])
+        }
         // 对齐参考：PlayAndRecord + GameChat，允许蓝牙，默认扬声器出音。
         try session.setCategory(.playAndRecord,
                                 mode: .gameChat,
@@ -85,7 +95,22 @@ final class AudioEngine {
         ensurePlayerAttached()
 
         // 硬件采样率（一般 48k）→ 16k 单声道 Int16，再按 960 样本切帧。
-        let hw = input.outputFormat(forBus: 0)
+        var hw = input.outputFormat(forBus: 0)
+        // 真机上 voice-processing 有时会把输入格式变成 0 通道/0 采样率，
+        // 这时采集等于永远拿不到数据（表现就是"说话没反应"）。关掉 VP 重取一次。
+        if hw.channelCount == 0 || hw.sampleRate < 8000 {
+            NSLog("XZ-MIC VP-BADFMT %dch@%.0f, 关闭 voice-processing 重取", hw.channelCount, hw.sampleRate)
+            do { try input.setVoiceProcessingEnabled(false) } catch { }
+            hw = input.outputFormat(forBus: 0)
+            if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.inputFormat(forBus: 0) }
+        }
+        guard hw.channelCount > 0, hw.sampleRate >= 8000 else {
+            throw NSError(domain: "AudioEngine", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                "这台手机的麦克风打不开（输入格式为空），换蓝牙耳机或重启手机再试"])
+        }
+        NSLog("XZ-MIC START hw=%dch@%.0f vp=%d", hw.channelCount, hw.sampleRate,
+              input.isVoiceProcessingEnabled ? 1 : 0)
+        framesSent = 0; lastPeak = 0; peakWindow = 0; logCountdown = 0
         guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                          sampleRate: Double(AudioConst.sr),
                                          channels: 1, interleaved: false),
@@ -155,6 +180,15 @@ final class AudioEngine {
             let one = Array(pending[0..<n])
             pending.removeFirst(n)
             let data = one.withUnsafeBytes { Data($0) }
+            framesSent += 1
+            peakWindow = max(peakWindow, Self.peak(pcm: data))
+            logCountdown += 1
+            if logCountdown >= 15 {           // 约 1 秒一次
+                lastPeak = peakWindow
+                peakWindow = 0
+                logCountdown = 0
+                NSLog("XZ-MIC frames=%d peak=%.3f", framesSent, lastPeak)
+            }
             detectBarge(pcm: data)
             onFrame(data)
         }
@@ -220,6 +254,20 @@ final class AudioEngine {
             }
         } else {
             bargeFrameCount = 0
+        }
+    }
+
+    private static func peak(pcm: Data) -> Double {
+        let count = pcm.count / MemoryLayout<Int16>.size
+        guard count > 0 else { return 0 }
+        return pcm.withUnsafeBytes { raw in
+            let ptr = raw.bindMemory(to: Int16.self)
+            var m: Int16 = 0
+            for i in 0..<count {
+                let v = ptr[i] == Int16.min ? Int16.max : abs(ptr[i])
+                if v > m { m = v }
+            }
+            return Double(m) / 32768.0
         }
     }
 

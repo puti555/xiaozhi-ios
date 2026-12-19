@@ -40,6 +40,10 @@ final class AppModel: ObservableObject {
     @Published var error: String = ""
     /// 最近一次真实连接的阶段流水（诊断面板展示，最多 12 条）
     @Published var linkStages: [String] = []
+    /// 诊断三件套：已上行帧数、麦克风峰值、服务端回识别次数
+    @Published var micFrames = 0
+    @Published var micPeak: Double = 0
+    @Published var sttCount = 0
     /// 网络自检
     let diag = NetDiagnostics.shared
 
@@ -238,11 +242,47 @@ final class AppModel: ObservableObject {
     /// 轻点：打断 / 开始听；未连上顺手拉起连接。
     func tapMic() {
         if status == .online {
+            // 点麦克风 = "我现在要说话"：打断正在说的话，确保处于聆听并真的在采集。
+            // 以前这里会 toggle 成 stop，用户点一下就再也识别不到，表现正是"说话没反应"。
             sendAbort()
-            toggleListen()
+            speaking = false
+            listening = true
+            sendListen("start")
+            lamp = .pink
+            if !engine.running { startMicCapture() }
         } else {
             start(server: otaServer)
         }
+    }
+
+    /// 权限在弹窗里没给过时，主动要一次；用户允许了就把采集接上。
+    func ensureMicPermission() {
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .undetermined:
+            session.requestRecordPermission { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if granted {
+                        if self.status == .online, !self.engine.running { self.startMicCapture() }
+                    } else {
+                        self.error = "麦克风没授权：到 设置 → 隐私与安全性 → 麦克风 打开「小智叨叨」"
+                    }
+                }
+            }
+        case .denied:
+            error = "麦克风权限被关闭了：到 设置 → 隐私与安全性 → 麦克风 打开「小智叨叨」"
+        default:
+            break
+        }
+    }
+
+    /// 主页那一行实时状态：麦克风是否在采集、有没有真的传出去、服务端有没有识别
+    var liveLine: String {
+        guard status == .online else { return "" }
+        let mic = engine.running ? "麦克风开" : "麦克风关"
+        let vol = String(format: "%.2f", micPeak)
+        return "\(mic) · 已传 \(micFrames) 段 · 音量 \(vol) · 识别 \(sttCount) 次"
     }
 
     /// 按住约 0.5s：暂停 / 继续，连接保留。
@@ -301,9 +341,11 @@ final class AppModel: ObservableObject {
             // 连上即进入聆听（auto 由服务端 VAD 断句），对齐安卓 onStatus → startListeningAuto
             listening = true
             sendListen("start")
+            sttCount = 0
             if ProcessInfo.processInfo.environment["XZ_SELFTEST"] == "1" {
                 startSelftestFeedIfNeeded()
             } else {
+                ensureMicPermission()
                 startMicCapture()
             }
             startTimers()
@@ -315,6 +357,7 @@ final class AppModel: ObservableObject {
             lamp = .gray
         case "stt":
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
+            sttCount += 1
             kickWatchdog()
         case "llm":
             if let m = f["emotion"] as? String { mood = Self.mapMood(m) }
@@ -358,12 +401,26 @@ final class AppModel: ObservableObject {
         lamp = .pink
     }
 
+    private var frameTickAt = Date.distantPast
+    fileprivate func engineFrameTick() {
+        let now = Date()
+        guard now.timeIntervalSince(frameTickAt) > 0.9 else { return }
+        frameTickAt = now
+        let frames = engine.framesSent
+        let peak = engine.lastPeak
+        DispatchQueue.main.async {
+            self.micFrames = frames
+            self.micPeak = peak
+        }
+    }
+
     /// 开启麦克风采集：PCM 编码后上行。
     private func startMicCapture() {
         do {
             try engine.startMic { [weak self] pcm in
                 guard let self = self, let opus = self.codec.encode(pcm: pcm) else { return }
                 self.sendAudio(opus)
+                self.engineFrameTick()
             }
         } catch {
             self.error = "麦克风启动失败：\(error.localizedDescription)"
