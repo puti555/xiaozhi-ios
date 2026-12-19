@@ -333,6 +333,8 @@ final class XiaoZhi: ObservableObject {
                     break
                 }
             } catch {
+                // 自己这边主动拆除（ws 已置空）导致的取消不算断开，避免误触发重连
+                if self.ws == nil { return }
                 XZLog("XZ-WS 断开: \(error.localizedDescription) code=\((error as NSError).code) dom=\((error as NSError).domain)")
                 handleDisconnect()
                 return
