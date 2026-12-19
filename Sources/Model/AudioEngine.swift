@@ -125,21 +125,19 @@ final class AudioEngine {
         try session.setActive(true)
 
         let input = engine.inputNode
-        // 参考版（大叔版 IPA）二进制里就是 setVoiceProcessingEnabled + installTapOnBus 这套，
-        // 差别在于它把输入接进了音频图。开着 VP 却不接图，tap 一个包都不会来；
-        // 这里经一个 outputVolume=0 的 mixer 接进主混音器：既拉流，又不会把麦克风放出来自听。
-        do { try input.setVoiceProcessingEnabled(true) }
-        catch { NSLog("XZ-MIC VP 开启失败 %@", error.localizedDescription) }
+        // 不再开系统 voice-processing：它会把输出也接管掉，导致"帧在播、喇叭没声"。
+        // 采集走标准 installTap（硬件格式 + 2 的幂缓冲），播放走独立引擎，两不相干。
+        if input.isVoiceProcessingEnabled {
+            do { try input.setVoiceProcessingEnabled(false) } catch {
+                NSLog("XZ-MIC VP 关闭失败 %@", error.localizedDescription)
+            }
+        }
 
         // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
         ensurePlayerAttached()
-        // 输入 → 静音 mixer → 主混音器
+        // 采集不需要把输入接进音频图（那是 voice-processing 的做法），tap 会自己拉流。
         let inFmt = input.outputFormat(forBus: 0)
-        if inFmt.channelCount > 0, inFmt.sampleRate > 0 {
-            ensureInputRouted(inFmt)
-        } else {
-            NSLog("XZ-MIC 输入格式异常 %dch@%.0f，跳过错静音接入", inFmt.channelCount, inFmt.sampleRate)
-        }
+        NSLog("XZ-MIC 输入格式 %dch@%.0f", inFmt.channelCount, inFmt.sampleRate)
 
         // 硬件采样率（一般 48k）→ 16k 单声道 Int16，再按 960 样本切帧。
         var hw = input.outputFormat(forBus: 0)
