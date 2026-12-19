@@ -67,10 +67,15 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
           (xcrun simctl launch --console-pty "$UDID" com.huihongcloud.xiaozhi2 > run.log 2>&1 &) || true
-          sleep 25
+          sleep 18
+          xcrun simctl io "$UDID" screenshot sim-18s.png || true
+          sleep 12
+          xcrun simctl io "$UDID" screenshot sim-30s.png || true
+          sleep 12
+          xcrun simctl io "$UDID" screenshot sim-42s.png || true
           echo "---- 运行输出 ----"; tail -60 run.log || true
-          xcrun simctl io "$UDID" screenshot sim-home.png || true
-          ls -l sim-home.png || true
+          cp sim-42s.png sim-home.png 2>/dev/null || true
+          ls -l sim-*.png || true
           if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q xiaozhi2; then
             echo "✅ 首屏起来了，没有闪退"
           else
@@ -100,6 +105,6 @@ jobs:
         with:
           name: sim-shot-${{ github.run_number }}
           path: |
-            sim-home.png
+            sim-*.png
             run.log
           if-no-files-found: ignore

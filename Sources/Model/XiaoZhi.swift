@@ -332,7 +332,7 @@ final class XiaoZhi: ObservableObject {
         teardownSocket()
         if !stoppedByUser {
             if deviceCode.isEmpty { statusText = "连接已断开，正在重连…" }
-            scheduleRetry(3)
+            scheduleRetry(8)
         }
     }
 
@@ -398,7 +398,7 @@ final class XiaoZhi: ObservableObject {
             connected = false
             teardownSocket()
             statusText = "会话结束，正在重连…"
-            if !stoppedByUser { scheduleRetry(3) }
+            if !stoppedByUser { scheduleRetry(8) }
 
         default:
             NSLog("XZ-WS 收到未知类型: \(type)")
