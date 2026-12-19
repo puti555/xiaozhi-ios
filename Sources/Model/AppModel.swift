@@ -59,9 +59,9 @@ final class AppModel: ObservableObject {
     private var fallbackWsUrl = ""
     private var fallbackWsToken = ""
     /// 一旦确认 8883 被拦，本会话后续都优先走 443，不再反复撞墙
-    /// 链路策略：默认就走大叔版那条 443 WebSocket（官方 OTA 一下发 ws 地址就直连），
-    /// MQTT 8883 只作备用——国内运营商常拦 8883，那条路是被拦的重灾区。
-    private var preferWs = true
+    /// 链路策略：已绑定设备优先走 MQTT（真机自检实证：MQTT 登录通过，443 WS 握手后被服务器关闭）。
+    /// WS 只在 MQTT 建连失败时才回落。
+    private var preferWs = false
     private var activationChallenge = ""
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
@@ -124,14 +124,13 @@ final class AppModel: ObservableObject {
                 self.reconnectTimer?.invalidate()
                 self.activationChallenge = res.challenge ?? ""
                 self.pendingActivation(code: code, challenge: res.challenge ?? "")
-            } else if let ws = res.wsUrl, !ws.isEmpty {
-                // 和大叔版完全同一条链路：OTA 给什么 wss 就连什么，443 出网，
-                // 不碰 8883。MQTT 只在服务器不给 ws 时才用。
+            } else if let ws = res.wsUrl, !ws.isEmpty, self.preferWs {
+                // MQTT 失败过才走这里：443 通道（真机上会被服务器关闭，仅作兜底）
                 self.fallbackWsUrl = ws
                 self.fallbackWsToken = res.token
                 self.sessionToken = res.token
                 self.usingMqtt = false
-                NSLog("XZ-LINK ws-direct %@", ws)
+                NSLog("XZ-LINK ws-fallback %@", ws)
                 self.socket.connect(wsUrl: ws, token: res.token)
             } else if let mq = res.mqtt {
                 // 服务器同时下发 mqtt 与 websocket 时优先 MQTT（官方固件同样如此）
@@ -304,7 +303,7 @@ final class AppModel: ObservableObject {
 
     /// 按住约 2s：强制重连。
     func forceReconnect() {
-        preferWs = true
+        preferWs = false
         socket.disconnect()
         mqtt.disconnect()
         start(server: otaServer)

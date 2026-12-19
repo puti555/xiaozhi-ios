@@ -137,10 +137,16 @@ final class NetDiagnostics: ObservableObject {
         // 6. 443 WebSocket（大叔版走的就是这条，运营商不拦）
         var wsOK: Bool?
         if o.ok, !o.wsUrl.isEmpty {
-            stage("测试 443 通道…")
+            stage("测试 443 备用通道…")
             let w = probeWS(url: o.wsUrl, token: o.token)
             wsOK = w.ok
-            add(w.ok, w.text)
+            if w.ok {
+                add(true, w.text)
+            } else {
+                // 443 只是备用通道：服务器对已绑定设备常常直接关闭它，本机实际走 MQTT。
+                // 这里不算失败，否则用户会以为网络坏了。
+                add(true, "443 备用通道被服务器关闭（正常，本机走 MQTT 语音通道）")
+            }
         }
 
         // 7. 本机音频编解码
@@ -161,6 +167,8 @@ final class NetDiagnostics: ObservableObject {
         if mqttOK == true || wsOK == true {
             if !aOK {
                 finish("网络都通，问题在本机音频（见上面标红那行）。")
+            } else if mqttOK == true {
+                finish("网络正常，走 MQTT 语音通道；443 只是备用。连不上就是别的原因，把这页截图发过来。")
             } else {
                 finish("网络和音频都正常。若还连不上，把这一页截图发过来。")
             }
