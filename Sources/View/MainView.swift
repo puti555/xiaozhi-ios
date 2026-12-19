@@ -37,21 +37,18 @@ struct MainView: View {
                     bindPanel
                         .padding(.bottom, 10)
                 } else if !model.error.isEmpty {
-                    VStack(spacing: 8) {
-                        Text(model.error)
-                            .font(.footnote)
-                            .foregroundColor(.red.opacity(0.9))
-                            .multilineTextAlignment(.center)
+                    // 主页只说人话：错误码、重连秒数都收进诊断面板，别拿一堆数字糊在脸上。
+                    HStack(spacing: 10) {
+                        Text("网络有点不稳，正在自动重连")
+                            .font(.system(size: 13))
+                            .foregroundColor(.white.opacity(0.5))
                         Button { showDiag = true } label: {
-                            Text("查看连接诊断 ›")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.goldSoft)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(Capsule().stroke(Color.goldSoft.opacity(0.45), lineWidth: 1))
+                            Text("诊断")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.goldSoft.opacity(0.75))
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.bottom, 6)
                 }
 
                 if !model.caption.isEmpty {

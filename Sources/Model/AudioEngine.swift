@@ -315,6 +315,7 @@ final class AudioEngine {
     func stopMic() {
         probeGen += 1
         if playerAttached { playerNode.stop() }
+        pcmOut.stop()
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -346,34 +347,21 @@ final class AudioEngine {
         guard let pcm = codec.decode(opus: opus, sampleRate: sampleRate) else {
             lastDrop = "解码失败 \(opus.count)B@\(sampleRate)"; return
         }
-        guard let buffer = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) else {
-            lastDrop = "重采样失败"; return
+        // 唯一播放通道：AudioQueue 直接吃解码后的 PCM（与采集引擎完全无关）。
+        if !pcmOut.running, !pcmOut.start(sampleRate: sampleRate) {
+            lastDrop = pcmOut.lastError.isEmpty ? "声音出不来" : pcmOut.lastError
+            return
         }
-        ensureOutEngine()
-        if outEngine.isRunning {
-            outNode.scheduleBuffer(buffer, completionHandler: nil)
-            if !outNode.isPlaying { outNode.play() }
-        } else if engine.isRunning, playerAttached {
-            // 双保险：独立播放引擎起不来就用主引擎的播放节点，总得让它出声。
-            let out = playerNode.outputFormat(forBus: 0)
-            if let conv = AVAudioConverter(from: buffer.format, to: out),
-               let fixed = Self.convert(buffer, with: conv, to: out) {
-                playerNode.scheduleBuffer(fixed, completionHandler: nil)
-                if !playerNode.isPlaying { playerNode.play() }
-            } else {
-                lastDrop = "播放引擎起不来"; return
-            }
-        } else {
-            lastDrop = "播放引擎起不来"; return
-        }
-        playCount += 1
-        playFrames = playCount
+        pcmOut.enqueue(pcm)
+        playFrames = pcmOut.enqueued
+        playCount = pcmOut.enqueued
         if playCount == 1 || playCount % 20 == 0 {
-            NSLog("XZ-OUT PLAY n=%d frames=%d", playCount, buffer.frameLength)
+            NSLog("XZ-AQ ENQ n=%d bytes=%d", playCount, pcm.count)
         }
     }
 
     private var playCount = 0
+    private let pcmOut = PcmPlayer()
 
     private static func convert(_ buf: AVAudioPCMBuffer, with conv: AVAudioConverter,
                                 to fmt: AVAudioFormat) -> AVAudioPCMBuffer? {
