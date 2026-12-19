@@ -50,6 +50,11 @@ final class AppModel: ObservableObject {
 
     private var sessionToken = ""
     private(set) var otaServer = ""
+    /// MQTT 连不上时用于回落 443 WebSocket（大叔版走的正是这条，运营商不拦 443）
+    private var fallbackWsUrl = ""
+    private var fallbackWsToken = ""
+    /// 一旦确认 8883 被拦，本会话后续都优先走 443，不再反复撞墙
+    private var preferWs = false
     private var activationChallenge = ""
     private var downlinkSR = AudioConst.sr
     private var watchdog: Timer?
@@ -112,8 +117,17 @@ final class AppModel: ObservableObject {
                 self.reconnectTimer?.invalidate()
                 self.activationChallenge = res.challenge ?? ""
                 self.pendingActivation(code: code, challenge: res.challenge ?? "")
+            } else if let ws = res.wsUrl, !ws.isEmpty, self.preferWs {
+                // 上一轮已确认 8883 不通，这轮直接走 443
+                self.fallbackWsUrl = ws
+                self.fallbackWsToken = res.token
+                self.sessionToken = res.token
+                self.usingMqtt = false
+                self.socket.connect(wsUrl: ws, token: res.token)
             } else if let mq = res.mqtt {
                 // 服务器同时下发 mqtt 与 websocket 时优先 MQTT（官方固件同样如此）
+                self.fallbackWsUrl = res.wsUrl ?? ""
+                self.fallbackWsToken = res.token
                 self.usingMqtt = true
                 self.mqtt.connect(cfg: mq)
             } else if let ws = res.wsUrl, !ws.isEmpty {
@@ -245,6 +259,7 @@ final class AppModel: ObservableObject {
 
     /// 按住约 2s：强制重连。
     func forceReconnect() {
+        preferWs = false
         socket.disconnect()
         mqtt.disconnect()
         start(server: otaServer)
@@ -464,6 +479,17 @@ extension AppModel: VoiceSocketDelegate {
         DispatchQueue.main.async {
             NSLog("XZ-LINKFAIL %@", message)
             guard !self.stopped, self.pendingCode.isEmpty else { return }
+            // 很多运营商拦 8883 这类非常用端口；大叔版走 443 就没事。
+            // 所以 MQTT 建连失败先自动改走 443 WebSocket，别让用户干等。
+            if self.usingMqtt, !self.preferWs, !self.fallbackWsUrl.isEmpty {
+                self.preferWs = true
+                self.usingMqtt = false
+                self.linkStages.append("8883 不通，改走 443 通道再试")
+                self.error = "8883 端口不通，正在改用 443 通道…"
+                NSLog("XZ-FALLBACK → %@", self.fallbackWsUrl)
+                self.socket.connect(wsUrl: self.fallbackWsUrl, token: self.fallbackWsToken)
+                return
+            }
             // 把真实原因原样带给界面，别再吞成一句「连接未建立」
             self.scheduleReconnect(detail: message)
         }

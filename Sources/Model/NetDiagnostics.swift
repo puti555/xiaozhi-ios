@@ -84,7 +84,7 @@ final class NetDiagnostics: ObservableObject {
     private func runSteps(otaServer: String) {
         // 0. 麦克风权限（没开权限：连得上也没声音）
         let micOK = micAuthorized()
-        add(micOK ? true : false, micOK ? "麦克风权限：已允许" : "麦克风权限：被拒绝或未询问")
+        add(micOK, micOK ? "麦克风权限：已允许" : "麦克风权限：被拒绝或未询问")
 
         // 1. DNS
         var host = URL(string: otaServer)?.host ?? "api.tenclass.net"
@@ -97,60 +97,76 @@ final class NetDiagnostics: ObservableObject {
             return
         }
         add(true, "DNS 解析 \(host) → \(ips.joined(separator: ", "))")
+        let ip = ips.first ?? host
 
-        // 2. TCP 8883（明文，只验证端口能不能到）
+        // 2. TCP 8883（语音主通道；很多运营商会拦这个端口，所以要单独报出来）
         stage("连接 8883 端口…")
-        let t = waitTCP(host: ips.first ?? host, port: 8883, tls: false, timeout: 8)
-        guard t.ok else {
+        let t = waitTCP(host: ip, port: 8883, tls: false, timeout: 8)
+        let port8883 = t.ok
+        if t.ok {
+            add(true, "TCP 8883 端口可达（\(t.ms)ms）")
+        } else {
             add(false, "TCP 8883 连不上（\(t.detail), \(t.ms)ms）")
-            finish("手机到服务器的 8883 端口不通：多半是当前网络/运营商拦了这个端口，换 WiFi 或切流量对比一下。")
-            return
         }
-        add(true, "TCP 8883 端口可达（\(t.ms)ms）")
 
         // 3. TLS
-        stage("加密握手…")
-        let s = waitTCP(host: ips.first ?? host, port: 8883, tls: true, timeout: 8)
-        guard s.ok else {
-            add(false, "TLS 握手失败（\(s.detail), \(s.ms)ms）")
-            finish("端口通但加密握手被中断，通常是路由器/防火墙插手。换一个网络再试。")
-            return
+        if port8883 {
+            stage("加密握手…")
+            let s = waitTCP(host: ip, port: 8883, tls: true, timeout: 8)
+            if s.ok {
+                add(true, "TLS 握手通过（\(s.ms)ms）")
+            } else {
+                add(false, "TLS 握手失败（\(s.detail), \(s.ms)ms）")
+            }
         }
-        add(true, "TLS 握手通过（\(s.ms)ms）")
 
-        // 4. OTA
+        // 4. OTA（走 443 HTTPS，和 8883 无关）
         stage("请求 OTA…")
         let o = probeOTA(otaServer)
         add(o.ok, o.text)
-        guard o.ok else {
-            finish("服务器 OTA 接口访问异常，先确认手机能上网（浏览器开个网页试试）。")
-            return
-        }
 
-        // 5. MQTT 鉴权
-        if let cfg = o.mqtt {
+        // 5. MQTT 登录（只在 8883 通的时候有意义）
+        var mqttOK: Bool?
+        if o.ok, port8883, let cfg = o.mqtt {
             stage("登录语音服务器…")
             let c = probeMQTT(cfg)
+            mqttOK = c.ok
             add(c.ok, c.text)
-            if !c.ok {
-                finish("语音服务器拒绝登录，见上面一行返回码。")
-                return
-            }
-            finish("网络链路全部打通（DNS/端口/加密/OTA/登录都正常）。若还是没声音，看下面本机音频那一行。")
-        } else if let code = o.activation {
-            add(nil, "设备未绑定，绑定码 \(code)")
-            finish("设备还没绑定：到 xiaozhi.me 输入绑定码 \(code)，绑好会自动连上。")
-            return
-        } else {
-            finish("服务器没下发语音通道参数（可能该服务器不支持）。")
-            return
         }
 
-        // 6. 本机音频编解码（采集 → Opus 编码 → 解码回 PCM，能量还在才算通）
+        // 6. 443 WebSocket（大叔版走的就是这条，运营商不拦）
+        var wsOK: Bool?
+        if o.ok, !o.wsUrl.isEmpty {
+            stage("测试 443 通道…")
+            let w = probeWS(url: o.wsUrl, token: o.token)
+            wsOK = w.ok
+            add(w.ok, w.text)
+        }
+
+        // 7. 本机音频编解码
         stage("检查本机音频…")
         let a = OpusCodec.selfTest()
         let aOK = a.hasPrefix("OK")
         add(aOK, aOK ? "本机音频编解码正常（\(a)）" : "本机音频编解码异常（\(a)）——说话没声音就是这里")
+
+        // 结论
+        if let code = o.activation, !code.isEmpty {
+            finish("这台设备还没绑定：到 xiaozhi.me 输入绑定码 \(code)，绑好会自动连上。")
+            return
+        }
+        if !port8883, wsOK == true {
+            finish("你这条网络把 8883 语音端口拦了，刚才连不上就是它；443 通道正常，App 会自动改走 443。")
+            return
+        }
+        if mqttOK == true || wsOK == true {
+            if !aOK {
+                finish("网络都通，问题在本机音频（见上面标红那行）。")
+            } else {
+                finish("网络和音频都正常。若还连不上，把这一页截图发过来。")
+            }
+            return
+        }
+        finish("8883 和 443 都没通，先换 WiFi / 流量各试一次。")
     }
 
     // MARK: - 单项实现
@@ -225,6 +241,8 @@ final class NetDiagnostics: ObservableObject {
         var text: String
         var mqtt: MqttConfig?
         var activation: String?
+        var wsUrl: String = ""
+        var token: String = ""
     }
 
     private func probeOTA(_ server: String) -> OtaProbe {
@@ -275,11 +293,14 @@ final class NetDiagnostics: ObservableObject {
                                publishTopic: mm["publish_topic"] as? String ?? "device-server")
             }
             let act = (json["activation"] as? [String: Any])?["code"] as? String
+            let w = json["websocket"] as? [String: Any]
             let parts = ["HTTP \(http)",
                          json["mqtt"] != nil ? "mqtt ✓" : "mqtt ✗",
-                         json["websocket"] != nil ? "ws ✓" : "ws ✗"]
+                         w != nil ? "ws ✓" : "ws ✗"]
             out = OtaProbe(ok: http == 200, text: "OTA \(parts.joined(separator: " · "))",
-                           mqtt: m, activation: act)
+                           mqtt: m, activation: act,
+                           wsUrl: w?["url"] as? String ?? "",
+                           token: w?["token"] as? String ?? "")
         }
         task.resume()
         _ = sem.wait(timeout: .now() + 14)
@@ -333,6 +354,40 @@ final class NetDiagnostics: ObservableObject {
         return out
     }
 
+    /// 443 WebSocket 探测：大叔版走的就是这条，运营商不会拦 443。
+    private func probeWS(url: String, token: String) -> (ok: Bool, text: String) {
+        guard let u = URL(string: url) else { return (false, "443 通道地址无效") }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 8
+        req.setValue("1", forHTTPHeaderField: "Protocol-Version")
+        req.setValue(DeviceIdentity.shared.deviceId, forHTTPHeaderField: "Device-Id")
+        req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+
+        let sem = DispatchSemaphore(value: 0)
+        var out: (ok: Bool, text: String) = (false, "443 通道握手超时")
+        let task = URLSession.shared.webSocketTask(with: req)
+        task.resume()
+        let hello = "{\"type\":\"hello\",\"version\":3,\"transport\":\"websocket\",\"features\":{\"mcp\":true},\"audio_params\":{\"format\":\"opus\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":60}}"
+        task.send(.string(hello)) { _ in }
+        task.receive { result in
+            switch result {
+            case .success(let msg):
+                if case .string(let s) = msg {
+                    out = (true, "443 通道可用（服务器回应：\(String(s.prefix(36)))）")
+                } else {
+                    out = (true, "443 通道可用（服务器已回应）")
+                }
+            case .failure(let e):
+                out = (false, "443 通道握手后被服务器关闭：\(e.localizedDescription)")
+            }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 9)
+        task.cancel(with: .goingAway, reason: nil)
+        return out
+    }
+
     private static func mqttString(_ s: String) -> [UInt8] {
         let b = Array(s.utf8)
         return [UInt8((b.count >> 8) & 0xFF), UInt8(b.count & 0xFF)] + b
@@ -360,8 +415,8 @@ final class NetDiagnostics: ObservableObject {
     static func describe(_ e: NWError) -> String {
         switch e {
         case .posix(let code):
-            let name = String(cString: strerror(code))
-            return "errno \(code) \(name)"
+            let name = String(cString: strerror(code.rawValue))
+            return "errno \(code.rawValue) \(name)"
         case .dns(let code):
             return "DNS \(code)"
         case .tls(let code):
