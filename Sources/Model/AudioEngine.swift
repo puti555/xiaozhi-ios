@@ -50,6 +50,8 @@ final class AudioEngine {
     var rmsThreshold: Double = 0.08
 
     private var bargeFrameCount = 0
+    /// tap 是否真的装上了：没装就 removeTap 会抛 ObjC 异常直接闪退（绑定成功那一下最常触发）
+    private var tapInstalled = false
     var onBargeIn: (() -> Void)?
 
     /// 扬声器侧统一用 48k 单声道 Float 播放，解码出来的 PCM 先转成这个格式再入队，
@@ -58,6 +60,7 @@ final class AudioEngine {
     private var micConverter: AVAudioConverter?
     private var micOutFormat: AVAudioFormat?
     private var pending: [Int16] = []
+    private var converterSrcDesc = ""
 
     func attach(codec: AudioCodec) { self.codec = codec }
 
@@ -120,9 +123,12 @@ final class AudioEngine {
         frameSink = onFrame
         // tap 直接要 16k 单声道 Int16：系统自己插转换，省掉 AVAudioConverter 这一段
         // （真机上转换器一报错就被静默丢掉，也是 0 帧的来源之一）。
-        input.installTap(onBus: 0, bufferSize: 1024, format: target) { [weak self] buffer, _ in
+        // tap 格式必须是硬件输入格式，给别的采样率在某些机型上会抛异常；
+        // bufferSize 必须是 2 的幂，4800/任意值也可能抛。
+        input.installTap(onBus: 0, bufferSize: 2048, format: hw) { [weak self] buffer, _ in
             self?.consumeMic(buffer, onFrame: onFrame)
         }
+        tapInstalled = true
         // inputNode 不接入音频图时，引擎需要显式拉输入流；prepared 后再起，
         // 起不来就抛错给界面，别装作在跑。
         engine.prepare()
@@ -149,7 +155,10 @@ final class AudioEngine {
         NSLog("XZ-MIC NODATA 重装 tap")
         let input = engine.inputNode
         if engine.isRunning { engine.stop() }
-        input.removeTap(onBus: 0)
+        if tapInstalled {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         var hw = input.inputFormat(forBus: 0)
         if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.outputFormat(forBus: 0) }
         guard hw.channelCount > 0, hw.sampleRate >= 8000,
@@ -161,9 +170,10 @@ final class AudioEngine {
         micConverter = AVAudioConverter(from: hw, to: target)
         pending.removeAll()
         framesSent = 0
-        input.installTap(onBus: 0, bufferSize: 1024, format: target) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 2048, format: hw) { [weak self] buffer, _ in
             self?.consumeMic(buffer, onFrame: sink)
         }
+        tapInstalled = true
         do { try engine.start() } catch {
             NSLog("XZ-MIC NODATA 重启引擎失败 %@", error.localizedDescription)
             running = false
@@ -215,6 +225,12 @@ final class AudioEngine {
             drainPending(onFrame)
             return
         }
+        // 缓冲格式和建 converter 时的源格式不一致会被转换器判死，这里按实际格式对齐。
+        let srcDesc = buffer.format.description
+        if micConverter == nil || converterSrcDesc != srcDesc {
+            micConverter = AVAudioConverter(from: buffer.format, to: fmt)
+            converterSrcDesc = srcDesc
+        }
         guard let conv = micConverter else { return }
         let cap = AVAudioFrameCount(Double(buffer.frameLength) * fmt.sampleRate / buffer.format.sampleRate) + 256
         guard let out = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: cap) else { return }
@@ -256,9 +272,12 @@ final class AudioEngine {
 
     func stopMic() {
         probeGen += 1
-        playerNode.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if playerAttached { playerNode.stop() }
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        if engine.isRunning { engine.stop() }
         micConverter = nil
         micOutFormat = nil
         pending.removeAll()
