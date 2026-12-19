@@ -1,15 +1,14 @@
 import Foundation
-import AudioToolbox
+import AVFoundation
 
-/// 下行声音直接用 AudioQueue 推给系统扬声器。
-/// 不经过 AVAudioEngine / AVAudioPlayerNode，也不受采集那套 voice-processing 影响，
-/// 只要 AVAudioSession 是 PlayAndRecord + 扬声器，它就一定出声——参考包里能响，靠的也是这条路。
+/// 下行声音用 AVAudioPlayer 按小块播：这是 iOS 上最不容易出事的出声方式，
+/// 不依赖 AVAudioEngine 的播放节点，也不要求和采集共用一张音频图。
+/// 每 250ms 攒一块 Int16 单声道 PCM，包成内存 WAV 直接播，最多排 3 块。
 final class PcmPlayer {
-    private var queue: AudioQueueRef?
-    private var sampleRate: Int = 0
-    private var bytesPerBuffer: Int = 0
+    private var pending = Data()
+    private var sampleRate = 24000
+    private var players: [AVAudioPlayer] = []
     private let lock = NSLock()
-    private var freeBuffers: [AudioQueueBufferRef] = []
 
     private(set) var enqueued = 0
     private(set) var lastError: String = ""
@@ -17,95 +16,89 @@ final class PcmPlayer {
 
     @discardableResult
     func start(sampleRate: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         if running, self.sampleRate == sampleRate { return true }
-        stop()
+        players.forEach { $0.stop() }
+        players.removeAll()
+        pending.removeAll()
+        enqueued = 0
         self.sampleRate = sampleRate
-        let framesPerBuffer = max(240, sampleRate / 20)   // 一块 50ms
-        bytesPerBuffer = framesPerBuffer * 2
-
-        var fmt = AudioStreamBasicDescription()
-        fmt.mSampleRate = Double(sampleRate)
-        fmt.mFormatID = kAudioFormatLinearPCM
-        fmt.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked
-        fmt.mFramesPerPacket = 1
-        fmt.mChannelsPerFrame = 1
-        fmt.mBitsPerChannel = 16
-        fmt.mBytesPerFrame = 2
-        fmt.mBytesPerPacket = 2
-
-        var q: AudioQueueRef?
-        let st = AudioQueueNewOutput(&fmt, { userData, _, buf in
-            guard let userData = userData else { return }
-            Unmanaged<PcmPlayer>.fromOpaque(UnsafeRawPointer(userData)).takeUnretainedValue().recycle(buf)
-        }, Unmanaged.passUnretained(self).toOpaque(), nil, nil, 0, &q)
-        guard st == noErr, let qq = q else {
-            lastError = "AudioQueue 建不出来 \(st)"
-            NSLog("XZ-AQ NEWFAIL %d", st)
-            return false
-        }
-        queue = qq
-
-        var list: [AudioQueueBufferRef] = []
-        for _ in 0..<4 {
-            var b: AudioQueueBufferRef?
-            if AudioQueueAllocateBuffer(qq, UInt32(bytesPerBuffer), &b) == noErr, let bb = b {
-                list.append(bb)
-            }
-        }
-        freeBuffers = list
-        AudioQueueSetParameter(qq, kAudioQueueParam_Volume, 1.0)
-
-        let s2 = AudioQueueStart(qq, nil)
-        if s2 != noErr {
-            lastError = "AudioQueue 起不来 \(s2)"
-            NSLog("XZ-AQ STARTFAIL %d", s2)
-            queue = nil
-            AudioQueueDispose(qq, true)
-            return false
-        }
         running = true
-        NSLog("XZ-AQ START ok %dHz buf=%dB", sampleRate, bytesPerBuffer)
+        NSLog("XZ-PLAY start %dHz", sampleRate)
         return true
     }
 
     func stop() {
         lock.lock()
-        let q = queue
-        queue = nil
-        freeBuffers = []
+        players.forEach { $0.stop() }
+        players.removeAll()
+        pending.removeAll()
         running = false
         lock.unlock()
-        if let q = q {
-            AudioQueueStop(q, true)
-            AudioQueueDispose(q, true)
-        }
     }
 
-    private func recycle(_ buf: AudioQueueBufferRef) {
-        lock.lock()
-        freeBuffers.append(buf)
-        lock.unlock()
-    }
-
-    /// 送一块 Int16 单声道 PCM
+    /// 送一块 Int16 单声道 PCM（下行一般 60ms 一帧）
     func enqueue(_ data: Data) {
-        guard running, let q = queue else { return }
-        var target: AudioQueueBufferRef?
+        guard running, !data.isEmpty else { return }
+        var chunk: Data?
         lock.lock()
-        if !freeBuffers.isEmpty { target = freeBuffers.removeFirst() }
-        lock.unlock()
-        guard let buf = target else { return }          // 4 块都在播，宁可丢也不卡
-        guard data.count <= Int(buf.pointee.mAudioDataBytesCapacity) else { return }
-        buf.pointee.mAudioDataByteSize = UInt32(data.count)
-        data.withUnsafeBytes { raw in
-            if let base = raw.baseAddress {
-                memcpy(buf.pointee.mAudioData, base, data.count)
-            }
+        pending.append(data)
+        let chunkBytes = max(2, sampleRate / 4 * 2)      // 250ms
+        if pending.count >= chunkBytes {
+            chunk = Data(pending.prefix(chunkBytes))
+            pending.removeFirst(chunkBytes)
         }
-        if AudioQueueEnqueueBuffer(q, buf, 0, nil) != noErr {
-            lock.lock(); freeBuffers.append(buf); lock.unlock()
+        lock.unlock()
+        if let c = chunk { play(c) }
+    }
+
+    private func play(_ chunk: Data) {
+        lock.lock()
+        players.removeAll { !$0.isPlaying }
+        if players.count >= 3 {
+            lock.unlock()
+            lastError = "播放排队已满"
             return
         }
+        lock.unlock()
+
+        guard let wav = Self.wav(from: chunk, sampleRate: sampleRate),
+              let player = try? AVAudioPlayer(data: wav) else {
+            lastError = "播放器建不出来"
+            NSLog("XZ-PLAY BUILDFAIL bytes=%d", chunk.count)
+            return
+        }
+        player.prepareToPlay()
+        player.volume = 1.0
+        let ok = player.play()
+        if !ok { lastError = "播放启动失败"; NSLog("XZ-PLAY PLAYFAIL") }
+        lock.lock()
+        players.append(player)
         enqueued += 1
+        lock.unlock()
+    }
+
+    /// 44 字节 WAV 头 + PCM(S16LE mono)
+    private static func wav(from pcm: Data, sampleRate: Int) -> Data? {
+        guard pcm.count > 0 else { return nil }
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: Array("RIFF".utf8))
+        u32(UInt32(36 + pcm.count))
+        d.append(contentsOf: Array("WAVE".utf8))
+        d.append(contentsOf: Array("fmt ".utf8))
+        u32(16)
+        u16(1)                       // PCM
+        u16(1)                       // mono
+        u32(UInt32(sampleRate))
+        u32(UInt32(sampleRate * 2))  // byte rate
+        u16(2)                       // block align
+        u16(16)                      // bits
+        d.append(contentsOf: Array("data".utf8))
+        u32(UInt32(pcm.count))
+        d.append(pcm)
+        return d
     }
 }

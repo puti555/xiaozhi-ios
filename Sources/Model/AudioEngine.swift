@@ -119,7 +119,7 @@ final class AudioEngine {
         }
         // 对齐参考：PlayAndRecord + GameChat，允许蓝牙，默认扬声器出音。
         try session.setCategory(.playAndRecord,
-                                mode: .gameChat,
+                                mode: .default,
                                 options: [.allowBluetooth, .defaultToSpeaker])
         try session.overrideOutputAudioPort(.speaker)
         try session.setActive(true)
@@ -347,8 +347,8 @@ final class AudioEngine {
         guard let pcm = codec.decode(opus: opus, sampleRate: sampleRate) else {
             lastDrop = "解码失败 \(opus.count)B@\(sampleRate)"; return
         }
-        // 唯一播放通道：AudioQueue 直接吃解码后的 PCM（与采集引擎完全无关）。
-        if !pcmOut.running, !pcmOut.start(sampleRate: sampleRate) {
+        // 唯一播放通道：AVAudioPlayer 逐块播 PCM，最稳，不依赖音频图。
+        if !pcmOut.start(sampleRate: sampleRate) {
             lastDrop = pcmOut.lastError.isEmpty ? "声音出不来" : pcmOut.lastError
             return
         }
