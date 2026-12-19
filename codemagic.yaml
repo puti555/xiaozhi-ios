@@ -1,0 +1,40 @@
+workflows:
+  ios-unsigned:
+    name: 小智叨叨 未签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        SCHEME: XzDaoDao
+    scripts:
+      - name: 装 xcodegen
+        script: |
+          brew install xcodegen
+      - name: 编译 opus 静态库
+        script: |
+          bash scripts/build_opus.sh
+      - name: 生成工程
+        script: |
+          xcodegen generate
+      - name: 编译未签名 Archive
+        script: |
+          rm -rf build
+          xcodebuild archive \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -archivePath build/$SCHEME.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            SWIFT_COMPILATION_MODE=wholemodule \
+            ENABLE_BITCODE=NO
+      - name: 打包 IPA
+        script: |
+          APP=$(find build/$SCHEME.xcarchive/Products/Applications -maxdepth 1 -name "*.app" -print -quit)
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build && zip -qr XzDaoDao-unsigned.ipa Payload
+          shasum -a 256 XzDaoDao-unsigned.ipa
+    artifacts:
+      - build/XzDaoDao-unsigned.ipa
