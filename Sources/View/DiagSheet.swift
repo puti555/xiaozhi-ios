@@ -23,6 +23,16 @@ struct DiagSheet: View {
                 }
             }
 
+            if !model.liveLine.isEmpty {
+                Text(model.liveLine)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+            }
+
             if !diag.verdict.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("结论")

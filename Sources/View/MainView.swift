@@ -66,10 +66,10 @@ struct MainView: View {
                 MicButton(model: model)
                     .padding(.bottom, 6)
 
-                if !model.liveLine.isEmpty {
-                    Text(model.liveLine)
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.42))
+                if !model.homeHint.isEmpty {
+                    Text(model.homeHint)
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.55))
                         .padding(.bottom, 26)
                 } else {
                     Spacer().frame(height: 26)

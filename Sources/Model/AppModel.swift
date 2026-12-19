@@ -309,7 +309,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 主页那一行实时状态：麦克风是否在采集、有没有真的传出去、服务端有没有识别
+    /// 主页给用户看的一句话（技术计数只放在自检面板里，别糊在脸上）
+    var homeHint: String {
+        switch status {
+        case .online:
+            if speaking { return "小智在说话…" }
+            return listening ? "我在听，您说" : "点一下麦克风开始"
+        case .connecting:  return "正在连接…"
+        case .reconnecting: return "正在重连…"
+        case .paused:      return "已暂停"
+        case .idle:        return ""
+        }
+    }
+
+    /// 诊断明细（只给自检面板看）：采集、上行、识别、下行、播放各多少
     var liveLine: String {
         guard status == .online else { return "" }
         let mic = engine.running ? "麦克风开" : "麦克风关"
