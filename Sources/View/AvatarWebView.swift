@@ -35,6 +35,14 @@ struct AvatarWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         weak var web: WKWebView?
 
+        // 主界面每秒都会因为采集计数刷新而重算 body，updateUIView 随之被调。
+        // 这里做值比对，只有真的变了才推给页面，否则页面动画每秒重启 → 画面一闪一闪。
+        private var lastCaption: String?
+        private var lastSpeaking: Bool?
+        private var lastMood: String?
+        private var lastTheme: String?
+        private var lastBg: String?
+
         private func js(_ call: String) {
             web?.evaluateJavaScript(call, completionHandler: nil)
         }
@@ -48,10 +56,34 @@ struct AvatarWebView: UIViewRepresentable {
             return "\"\""
         }
 
-        func syncCaption(_ t: String) { js("AvatarAPI.setCaption(\(quote(t)))") }
-        func syncSpeaking(_ b: Bool) { js("AvatarAPI.setSpeaking(\(b ? "true" : "false"))") }
-        func syncMood(_ m: String) { js("AvatarAPI.setMood(\(quote(m)))") }
-        func syncTheme(_ name: String) { js("AvatarAPI.setTheme(\(quote(name)))") }
-        func syncBgColor(_ hex: String) { js("AvatarAPI.setBgColor(\(quote(hex)))") }
+        func syncCaption(_ t: String) {
+            guard t != lastCaption else { return }
+            lastCaption = t
+            js("AvatarAPI.setCaption(\(quote(t)))")
+        }
+
+        func syncSpeaking(_ b: Bool) {
+            guard b != lastSpeaking else { return }
+            lastSpeaking = b
+            js("AvatarAPI.setSpeaking(\(b ? "true" : "false"))")
+        }
+
+        func syncMood(_ m: String) {
+            guard m != lastMood else { return }
+            lastMood = m
+            js("AvatarAPI.setMood(\(quote(m)))")
+        }
+
+        func syncTheme(_ name: String) {
+            guard name != lastTheme else { return }
+            lastTheme = name
+            js("AvatarAPI.setTheme(\(quote(name)))")
+        }
+
+        func syncBgColor(_ hex: String) {
+            guard hex != lastBg else { return }
+            lastBg = hex
+            js("AvatarAPI.setBgColor(\(quote(hex)))")
+        }
     }
 }

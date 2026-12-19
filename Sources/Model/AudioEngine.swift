@@ -33,6 +33,11 @@ final class PlaceholderCodec: AudioCodec {
 /// - 打断：采集回调内做 RMS 能量 VAD，连续 N 帧超阈值即判定有人声，触发打断（barge-in）。
 final class AudioEngine {
     private let engine = AVAudioEngine()
+    /// 播放单独一套引擎：采集那套开了 voice-processing（会接管输出，声音出不来），
+    /// 播放必须走干净的一路，才能真的从喇叭出声。
+    private let outEngine = AVAudioEngine()
+    private let outNode = AVAudioPlayerNode()
+    private var outReady = false
     private let playerNode = AVAudioPlayerNode()
     private var codec: AudioCodec?
     private var playerAttached = false
@@ -128,7 +133,6 @@ final class AudioEngine {
 
         // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
         ensurePlayerAttached()
-        ensureOutputRouted()
         // 输入 → 静音 mixer → 主混音器
         let inFmt = input.outputFormat(forBus: 0)
         if inFmt.channelCount > 0, inFmt.sampleRate > 0 {
@@ -172,6 +176,7 @@ final class AudioEngine {
         engine.prepare()
         try engine.start()
         playerNode.play()
+        ensureOutEngine()
         running = true
         scheduleNoDataProbe()
     }
@@ -325,7 +330,19 @@ final class AudioEngine {
     }
 
     // MARK: - 下行播放
-    /// 解码 Opus 帧并入队播放；sampleRate 按服务端 hello 帧 audio_params 传入。
+    /// 播放链路独立起一套引擎（与采集的 voice-processing 引擎分开）。
+    private func ensureOutEngine() {
+        if !outReady {
+            outEngine.attach(outNode)
+            outEngine.connect(outNode, to: outEngine.mainMixerNode,
+                              format: AVAudioFormat(standardFormatWithSampleRate: outRate, channels: 1))
+            outReady = true
+        }
+        if !outEngine.isRunning {
+            do { try outEngine.start() } catch { NSLog("XZ-OUT STARTFAIL %@", error.localizedDescription) }
+        }
+    }
+
     func play(opus: Data, sampleRate: Int) {
         guard let codec = codec else { lastDrop = "没有解码器"; return }
         guard let pcm = codec.decode(opus: opus, sampleRate: sampleRate) else {
@@ -334,42 +351,15 @@ final class AudioEngine {
         guard let buffer = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) else {
             lastDrop = "重采样失败"; return
         }
-        // 没开过采集（或采集启动失败）时也要能出声：自己把播放链路拉起来，
-        // 否则 playerNode 未接入引擎就 scheduleBuffer，AVFAudio 直接抛 NSException 闪退。
-        if !running {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playAndRecord, mode: .gameChat,
-                                     options: [.allowBluetooth, .defaultToSpeaker])
-            try? session.overrideOutputAudioPort(.speaker)
-            try? session.setActive(true)
-            ensurePlayerAttached()
-            if !engine.isRunning { do { try engine.start() } catch { NSLog("XZ-AUDIO STARTFAIL %@", error.localizedDescription) } }
-        }
-        guard engine.isRunning else {
-            lastDrop = "引擎没在跑"
-            NSLog("XZ-AUDIO DROP engine-not-running")
-            return
-        }
-        // scheduleBuffer 的格式必须和节点输出一致，否则会抛 NSException。
-        // 对不上就转一次，别把这一帧丢掉——丢了用户听到的就是没声音。
-        let out = playerNode.outputFormat(forBus: 0)
-        var playable = buffer
-        if out.channelCount != buffer.format.channelCount ||
-            abs(out.sampleRate - buffer.format.sampleRate) >= 1 {
-            if let conv = AVAudioConverter(from: buffer.format, to: out),
-               let fixed = Self.convert(buffer, with: conv, to: out) {
-                playable = fixed
-            } else {
-                lastDrop = "格式转不了 \(Int(buffer.format.sampleRate))→\(Int(out.sampleRate))"
-                NSLog("XZ-AUDIO DROP %@", lastDrop)
-                return
-            }
-        }
-        playerNode.scheduleBuffer(playable, completionHandler: nil)
-        if !playerNode.isPlaying { playerNode.play() }
+        ensureOutEngine()
+        guard outEngine.isRunning else { lastDrop = "播放引擎起不来"; return }
+        outNode.scheduleBuffer(buffer, completionHandler: nil)
+        if !outNode.isPlaying { outNode.play() }
         playCount += 1
         playFrames = playCount
-        if playCount == 1 || playCount % 20 == 0 { NSLog("XZ-AUDIO PLAY n=%d frames=%d", playCount, playable.frameLength) }
+        if playCount == 1 || playCount % 20 == 0 {
+            NSLog("XZ-OUT PLAY n=%d frames=%d", playCount, buffer.frameLength)
+        }
     }
 
     private var playCount = 0
