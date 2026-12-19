@@ -33,6 +33,15 @@ struct DiagSheet: View {
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
             }
 
+            if !model.frameLog.isEmpty {
+                SectionBlock(title: "刚收到的内容") {
+                    Text(model.frameLog.suffix(12).joined(separator: "  ·  "))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             if !diag.verdict.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("结论")

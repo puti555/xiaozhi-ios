@@ -11,13 +11,22 @@ final class PcmPlayer {
     private let lock = NSLock()
 
     private(set) var enqueued = 0
+    /// 最后一次送进数据的时间：用来判断"尾巴残留"是否还算正在出声
+    private var lastDataAt = Date.distantPast
     private(set) var lastError: String = ""
     private(set) var running = false
 
-    /// 正在出声（还有块在播或正在攒）——打断判定要用它来防自己打断自己
+    /// 正在出声（块在播，或刚送来还没攒成块的数据）。
+    ///
+    /// 这里以前是 `pending.count > 0` 就算在出声——可一轮说完时最后不足 250ms 的尾巴
+    /// 永远攒不成块、也永远不会被清掉，于是"正在出声"永久为真：
+    /// 上行被这一条堵死，用户再说什么都送不上去，表现就是"回一句之后彻底不理人"。
+    /// 现在尾巴超过 0.5 秒没有新数据就不再算在出声。
     var isActive: Bool {
         lock.lock(); defer { lock.unlock() }
-        return pending.count > 0 || players.contains { $0.isPlaying }
+        if players.contains(where: { $0.isPlaying }) { return true }
+        guard pending.count > 0 else { return false }
+        return Date().timeIntervalSince(lastDataAt) < 0.5
     }
 
     @discardableResult
@@ -49,6 +58,7 @@ final class PcmPlayer {
         guard running, !data.isEmpty else { return }
         var chunk: Data?
         lock.lock()
+        lastDataAt = Date()
         pending.append(data)
         let chunkBytes = max(2, sampleRate / 4 * 2)      // 250ms
         if pending.count >= chunkBytes {

@@ -56,6 +56,10 @@ final class AppModel: ObservableObject {
     let diag = NetDiagnostics.shared
 
     @Published var mode: TalkMode = .auto
+    /// 最近收到的服务端帧类型（诊断用，不含内容）
+    @Published var frameLog: [String] = []
+    private var lastServerAt = Date()
+    private var lastVoiceAt = Date.distantPast
 
     /// 默认 OTA 服务器地址：打包前从安卓真机 / 安装包读出解码后的默认地址填入（见 Mac 编译手册 3.1）。
     static let defaultOtaURL = "https://api.tenclass.net/xiaozhi/ota/"
@@ -387,13 +391,26 @@ final class AppModel: ObservableObject {
         // 半双工：小智正在说的时候不把自己的声音送上去。
         // 以前一直上行，喇叭的声音被麦克风收回去，服务器听着像"用户在说话"，
         // 就把自己的回复掐了（关掉 App 里的自动打断也没用，那边是服务端在判）。
-        guard status == .online, !speaking, !engine.isPlaying else { return }
+        guard status == .online else { return }
+        let busy = speaking || engine.isPlaying
+        if busy {
+            if uplinkBlockedSince == nil { uplinkBlockedSince = Date() }
+            // 硬上限：卡住超过 12 秒就强制放行，宁可有一点回声，也不能一句都传不上去
+            if let t = uplinkBlockedSince, Date().timeIntervalSince(t) < 12 { return }
+        } else {
+            uplinkBlockedSince = nil
+        }
         if usingMqtt { mqtt.sendAudio(opus) } else { socket.sendAudio(opus) }
     }
 
     // MARK: - 帧处理
     private func handleFrame(_ f: [String: Any]) {
         let type = f["type"] as? String ?? ""
+        lastServerAt = Date()
+        var tag = type
+        if let st = f["state"] as? String, !st.isEmpty { tag += "·" + st }
+        frameLog.append(tag)
+        if frameLog.count > 40 { frameLog.removeFirst(frameLog.count - 40) }
         switch type {
         case "hello":
             directTimer?.invalidate(); directTimer = nil
@@ -507,6 +524,7 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var uplinkBlockedSince: Date?
     private var speakStartedAt = Date.distantPast
     private var frameTickAt = Date.distantPast
     fileprivate func engineFrameTick() {
@@ -518,6 +536,20 @@ final class AppModel: ObservableObject {
         let play = engine.playFrames
         let drop = engine.lastDrop
         engine.bargeEnabled = PreferencesStore.shared.autoBarge
+        // 自愈：麦克风明显在进人声，服务器 20 秒一点回应都没有 —— 这条链路已经死了
+        // （会话作废 / 上行被堵 / 端口失效都表现成这样），自己重来一遍，别让用户点。
+        if status == .online, engine.running, speaking == false {
+            if peak > 0.05 { lastVoiceAt = now }
+            let silent = now.timeIntervalSince(lastServerAt)
+            if Date().timeIntervalSince(lastVoiceAt) < 6, silent > 20 {
+                NSLog("XZ-HEAL 20s 有声无回应，整条重连")
+                linkStages.append("自己发现没回应，正在重连…")
+                lastVoiceAt = Date.distantPast
+                lastServerAt = Date()
+                forceReconnect()
+                return
+            }
+        }
         let raw = mqtt.rawRx
         let bad = mqtt.badHeader
         DispatchQueue.main.async {

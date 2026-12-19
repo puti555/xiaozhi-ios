@@ -81,7 +81,7 @@ struct SettingsSheet: View {
             }
 
             SectionBlock(title: "关于") {
-                Text("小智叨叨  v10.342 (443)")
+                Text("小智叨叨  v10.343 (444)")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
             }
