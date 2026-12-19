@@ -409,11 +409,19 @@ final class AppModel: ObservableObject {
             }
             startTimers()
         case "goodbye":
-            engine.stopMic()
+            // 服务端结束这一轮会话，但设备仍在线：不要关麦克风、不要掉到 idle，
+            // 否则用户下一句话既没有上行也没有人应答，表现就是"回一句之后就死了"。
             speaking = false
-            listening = false
-            status = .idle
-            lamp = .gray
+            if mode == .manual {
+                listening = false
+                engine.stopMic()
+                lamp = .gray
+            } else {
+                listening = true
+                sendListen("start")
+                if !engine.running { startMicCapture() }
+                lamp = .pink
+            }
         case "stt":
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
             sttCount += 1
@@ -442,10 +450,12 @@ final class AppModel: ObservableObject {
         case "stop":
             speaking = false
             lamp = status == .paused ? .gray : .pink
-            // 这一轮答完接着听下一句（对齐安卓 onSpeaking(false) → startListeningAuto）
-            if status == .online && mode == .auto && !listening {
+            // 这一轮答完必定接着听下一句：不看旧的 listening 标志，
+            // 服务器那边已经换了一轮，必须重新发一次 listen start 才会理人。
+            if status == .online && mode != .manual {
                 listening = true
                 sendListen("start")
+                if !engine.running { startMicCapture() }
             }
         default: break
         }
