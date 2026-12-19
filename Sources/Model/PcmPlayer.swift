@@ -60,7 +60,7 @@ final class PcmPlayer {
         lock.lock()
         lastDataAt = Date()
         pending.append(data)
-        let chunkBytes = max(2, sampleRate / 4 * 2)      // 250ms
+        let chunkBytes = max(2, Int(Double(sampleRate) * 0.48) * 2)   // 480ms 一块，接缝更少
         if pending.count >= chunkBytes {
             chunk = Data(pending.prefix(chunkBytes))
             pending.removeFirst(chunkBytes)
@@ -72,7 +72,7 @@ final class PcmPlayer {
     private func play(_ chunk: Data) {
         lock.lock()
         players.removeAll { !$0.isPlaying }
-        if players.count >= 3 {
+        if players.count >= 6 {
             lock.unlock()
             lastError = "播放排队已满"
             return

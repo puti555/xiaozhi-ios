@@ -125,16 +125,17 @@ final class AudioEngine {
         // 照参考包：PlayAndRecord + GameChat + 系统 voice-processing（回声消除/降噪）。
         // 不消回声就只能半双工——一插话就被自己的声音顶掉，打断也就永远做不出来。
         try session.setCategory(.playAndRecord,
-                                mode: .gameChat,
+                                mode: .default,
                                 options: [.allowBluetooth, .defaultToSpeaker])
         try session.overrideOutputAudioPort(.speaker)
         try session.setActive(true)
 
         let input = engine.inputNode
         // 开启系统回声消除：喇叭放出来的声音不再被当成"用户在说话"。
-        if !input.isVoiceProcessingEnabled {
-            do { try input.setVoiceProcessingEnabled(true) }
-            catch { NSLog("XZ-MIC VP 开启失败 %@", error.localizedDescription) }
+        // 不开 voice-processing：它会把输出整条接管，实测结果就是"有字幕、没声音"。
+        if input.isVoiceProcessingEnabled {
+            do { try input.setVoiceProcessingEnabled(false) }
+            catch { NSLog("XZ-MIC VP 关闭失败 %@", error.localizedDescription) }
         }
 
         // 播放器接进引擎（与采集同一套，AEC 才拿得到回声参考信号）；只挂一次。
@@ -179,7 +180,7 @@ final class AudioEngine {
         engine.prepare()
         try engine.start()
         playerNode.play()
-        usePlayerNode = engine.isRunning && engine.outputNode.inputFormat(forBus: 0).channelCount > 0
+        usePlayerNode = false   // 连续缓冲在真机上不出声，声音优先，走逐块播
         NSLog("XZ-MIC PLAY-PATH %@", usePlayerNode ? "playerNode" : "fallback")
         ensureOutEngine()
         running = true
