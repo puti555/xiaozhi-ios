@@ -15,7 +15,7 @@ enum Diag {
 
     static func write(_ msg: String) {
         let line = df.string(from: Date()) + "  " + msg
-        XZLog("%@", line)
+        NSLog("%@", line)
         lock.lock()
         lines.append(line)
         if lines.count > 400 { lines.removeFirst(lines.count - 400) }
