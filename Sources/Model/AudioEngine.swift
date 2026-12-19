@@ -74,6 +74,20 @@ final class AudioEngine {
         }
     }
 
+    private var inputMixer: AVAudioMixerNode?
+
+    /// 把麦克风输入接进音频图（音量 0，不进扬声器），让引擎真的去拉输入流。
+    private func ensureInputRouted(_ fmt: AVAudioFormat) {
+        if inputMixer != nil { return }
+        let m = AVAudioMixerNode()
+        engine.attach(m)
+        engine.connect(engine.inputNode, to: m, format: fmt)
+        engine.connect(m, to: engine.mainMixerNode, format: fmt)
+        m.outputVolume = 0
+        inputMixer = m
+        NSLog("XZ-MIC INPUT-ROUTED %dch@%.0f", fmt.channelCount, fmt.sampleRate)
+    }
+
     // MARK: - 采集
     func startMic(onFrame: @escaping (Data) -> Void) throws {
         if running { return }
@@ -91,17 +105,25 @@ final class AudioEngine {
         try session.setActive(true)
 
         let input = engine.inputNode
-        // 关键：系统 voice-processing 要求把输入节点接进音频图才会拉数据，
-        // 我们没接（接了就会把麦克风直接送扬声器啸叫），所以开着它 tap 一个包都收不到，
-        // 真机表现正是"麦克风开 · 已传 0 段 · 音量 0.00"。这里保持关闭。
-        if input.isVoiceProcessingEnabled { try? input.setVoiceProcessingEnabled(false) }
+        // 参考版（大叔版 IPA）二进制里就是 setVoiceProcessingEnabled + installTapOnBus 这套，
+        // 差别在于它把输入接进了音频图。开着 VP 却不接图，tap 一个包都不会来；
+        // 这里经一个 outputVolume=0 的 mixer 接进主混音器：既拉流，又不会把麦克风放出来自听。
+        do { try input.setVoiceProcessingEnabled(true) }
+        catch { NSLog("XZ-MIC VP 开启失败 %@", error.localizedDescription) }
 
         // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
         ensurePlayerAttached()
+        // 输入 → 静音 mixer → 主混音器
+        let inFmt = input.outputFormat(forBus: 0)
+        if inFmt.channelCount > 0, inFmt.sampleRate > 0 {
+            ensureInputRouted(inFmt)
+        } else {
+            NSLog("XZ-MIC 输入格式异常 %dch@%.0f，跳过错静音接入", inFmt.channelCount, inFmt.sampleRate)
+        }
 
         // 硬件采样率（一般 48k）→ 16k 单声道 Int16，再按 960 样本切帧。
-        var hw = input.inputFormat(forBus: 0)
-        if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.outputFormat(forBus: 0) }
+        var hw = input.outputFormat(forBus: 0)
+        if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.inputFormat(forBus: 0) }
         guard hw.channelCount > 0, hw.sampleRate >= 8000 else {
             throw NSError(domain: "AudioEngine", code: 3, userInfo: [NSLocalizedDescriptionKey:
                 "这台手机的麦克风打不开（输入格式为空），换蓝牙耳机或重启手机再试"])
@@ -161,6 +183,7 @@ final class AudioEngine {
         }
         var hw = input.inputFormat(forBus: 0)
         if hw.channelCount == 0 || hw.sampleRate < 8000 { hw = input.outputFormat(forBus: 0) }
+        if hw.channelCount > 0, hw.sampleRate > 0 { ensureInputRouted(hw) }
         guard hw.channelCount > 0, hw.sampleRate >= 8000,
               let target = micOutFormat else {
             NSLog("XZ-MIC NODATA 重装失败：格式不可用")
