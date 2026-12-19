@@ -53,6 +53,8 @@ final class AudioEngine {
     var bargeHoldFrames: Int = 3
     /// RMS 能量阈值（0–1），真机上按 8 Plus / 13 Pro Max 调参。
     var rmsThreshold: Double = 0.08
+    /// 用户设置里的「打断」开关；关掉就永不打断
+    var bargeEnabled = true
 
     private var bargeFrameCount = 0
     /// tap 是否真的装上了：没装就 removeTap 会抛 ObjC 异常直接闪退（绑定成功那一下最常触发）
@@ -381,10 +383,16 @@ final class AudioEngine {
 
     // MARK: - 打断 VAD
     private func detectBarge(pcm: Data) {
+        guard bargeEnabled else { bargeFrameCount = 0; return }
         let rms = Self.rms(pcm)
-        if rms >= rmsThreshold {
+        // 喇叭在响的时候，麦克风会把自己的声音收回来（回声），
+        // 这时门槛抬高、要求连续更久，避免小智被自己的声音打断。
+        let playing = pcmOut.isActive
+        let threshold = playing ? max(rmsThreshold * 3.5, 0.30) : rmsThreshold
+        let needFrames = playing ? bargeHoldFrames * 3 : bargeHoldFrames
+        if rms >= threshold {
             bargeFrameCount += 1
-            if bargeFrameCount >= bargeHoldFrames {
+            if bargeFrameCount >= needFrames {
                 onBargeIn?()
                 bargeFrameCount = 0
             }

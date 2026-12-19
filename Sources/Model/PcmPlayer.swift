@@ -14,6 +14,12 @@ final class PcmPlayer {
     private(set) var lastError: String = ""
     private(set) var running = false
 
+    /// 正在出声（还有块在播或正在攒）——打断判定要用它来防自己打断自己
+    var isActive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pending.count > 0 || players.contains { $0.isPlaying }
+    }
+
     @discardableResult
     func start(sampleRate: Int) -> Bool {
         lock.lock()

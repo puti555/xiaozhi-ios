@@ -101,6 +101,7 @@ final class AppModel: ObservableObject {
         engine.onBargeIn = { [weak self] in
             DispatchQueue.main.async { self?.handleBargeIn() }
         }
+        engine.bargeEnabled = PreferencesStore.shared.autoBarge
         mode = PreferencesStore.shared.autoTalk ? .auto : .manual
         // 网络从断网/WiFi 切换中恢复时，立刻补一次连接，不用用户手点。
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -434,6 +435,7 @@ final class AppModel: ObservableObject {
         switch state {
         case "start":
             speaking = true
+            speakStartedAt = Date()
             lamp = .green
         case "sentence_start":
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
@@ -452,6 +454,8 @@ final class AppModel: ObservableObject {
     /// 打断小智回复：上行 abort，停播放，切到聆听。
     private func handleBargeIn() {
         guard status == .online, speaking else { return }
+        // 刚开始播的前 0.8 秒最容易吃到回声，先放过
+        guard Date().timeIntervalSince(speakStartedAt) > 0.8 else { return }
         sendAbort()
         speaking = false
         listening = true
@@ -459,6 +463,7 @@ final class AppModel: ObservableObject {
         lamp = .pink
     }
 
+    private var speakStartedAt = Date.distantPast
     private var frameTickAt = Date.distantPast
     fileprivate func engineFrameTick() {
         let now = Date()
@@ -468,6 +473,7 @@ final class AppModel: ObservableObject {
         let peak = engine.lastPeak
         let play = engine.playFrames
         let drop = engine.lastDrop
+        engine.bargeEnabled = PreferencesStore.shared.autoBarge
         let raw = mqtt.rawRx
         let bad = mqtt.badHeader
         DispatchQueue.main.async {
