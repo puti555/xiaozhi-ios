@@ -75,6 +75,21 @@ final class AudioEngine {
     }
 
     private var inputMixer: AVAudioMixerNode?
+    private var outputRouted = false
+    /// 诊断：收到并成功入队的播放帧数 / 最后一次丢弃原因
+    private(set) var playFrames = 0
+    private(set) var lastDrop = ""
+
+    /// 显式把主混音器接到输出节点：开启 voice-processing 后，系统会把输出换成
+    /// VP 的 IO，自动连接有时不生效——表现就是"字幕有、就是没声"。
+    private func ensureOutputRouted() {
+        if outputRouted { return }
+        guard engine.outputNode.inputFormat(forBus: 0).channelCount > 0 else { return }
+        let fmt = engine.outputNode.inputFormat(forBus: 0)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: fmt)
+        outputRouted = true
+        NSLog("XZ-AUDIO OUTPUT-ROUTED %dch@%.0f", fmt.channelCount, fmt.sampleRate)
+    }
 
     /// 把麦克风输入接进音频图（音量 0，不进扬声器），让引擎真的去拉输入流。
     private func ensureInputRouted(_ fmt: AVAudioFormat) {
@@ -113,6 +128,7 @@ final class AudioEngine {
 
         // 播放器接进引擎，固定 48k 单声道；只挂载一次，重连不重复 attach。
         ensurePlayerAttached()
+        ensureOutputRouted()
         // 输入 → 静音 mixer → 主混音器
         let inFmt = input.outputFormat(forBus: 0)
         if inFmt.channelCount > 0, inFmt.sampleRate > 0 {
@@ -311,9 +327,13 @@ final class AudioEngine {
     // MARK: - 下行播放
     /// 解码 Opus 帧并入队播放；sampleRate 按服务端 hello 帧 audio_params 传入。
     func play(opus: Data, sampleRate: Int) {
-        guard let codec = codec,
-              let pcm = codec.decode(opus: opus, sampleRate: sampleRate),
-              let buffer = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) else { return }
+        guard let codec = codec else { lastDrop = "没有解码器"; return }
+        guard let pcm = codec.decode(opus: opus, sampleRate: sampleRate) else {
+            lastDrop = "解码失败 \(opus.count)B@\(sampleRate)"; return
+        }
+        guard let buffer = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) else {
+            lastDrop = "重采样失败"; return
+        }
         // 没开过采集（或采集启动失败）时也要能出声：自己把播放链路拉起来，
         // 否则 playerNode 未接入引擎就 scheduleBuffer，AVFAudio 直接抛 NSException 闪退。
         if !running {
@@ -326,25 +346,49 @@ final class AudioEngine {
             if !engine.isRunning { do { try engine.start() } catch { NSLog("XZ-AUDIO STARTFAIL %@", error.localizedDescription) } }
         }
         guard engine.isRunning else {
+            lastDrop = "引擎没在跑"
             NSLog("XZ-AUDIO DROP engine-not-running")
             return
         }
-        // 硬约束：scheduleBuffer 要求缓冲格式与节点输出格式一致（通道数/采样率），
-        // 对不上宁可丢这一帧也不能让 NSException 把 App 掀翻。
+        // scheduleBuffer 的格式必须和节点输出一致，否则会抛 NSException。
+        // 对不上就转一次，别把这一帧丢掉——丢了用户听到的就是没声音。
         let out = playerNode.outputFormat(forBus: 0)
-        guard out.channelCount == buffer.format.channelCount,
-              abs(out.sampleRate - buffer.format.sampleRate) < 1 else {
-            NSLog("XZ-AUDIO DROP fmt out=%dch@%.0f buf=%dch@%.0f",
-                  out.channelCount, out.sampleRate, buffer.format.channelCount, buffer.format.sampleRate)
-            return
+        var playable = buffer
+        if out.channelCount != buffer.format.channelCount ||
+            abs(out.sampleRate - buffer.format.sampleRate) >= 1 {
+            if let conv = AVAudioConverter(from: buffer.format, to: out),
+               let fixed = Self.convert(buffer, with: conv, to: out) {
+                playable = fixed
+            } else {
+                lastDrop = "格式转不了 \(Int(buffer.format.sampleRate))→\(Int(out.sampleRate))"
+                NSLog("XZ-AUDIO DROP %@", lastDrop)
+                return
+            }
         }
-        playerNode.scheduleBuffer(buffer, completionHandler: nil)
+        playerNode.scheduleBuffer(playable, completionHandler: nil)
         if !playerNode.isPlaying { playerNode.play() }
         playCount += 1
-        if playCount == 1 || playCount % 20 == 0 { NSLog("XZ-AUDIO PLAY n=%d frames=%d", playCount, buffer.frameLength) }
+        playFrames = playCount
+        if playCount == 1 || playCount % 20 == 0 { NSLog("XZ-AUDIO PLAY n=%d frames=%d", playCount, playable.frameLength) }
     }
 
     private var playCount = 0
+
+    private static func convert(_ buf: AVAudioPCMBuffer, with conv: AVAudioConverter,
+                                to fmt: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * fmt.sampleRate / buf.format.sampleRate) + 512
+        guard let out = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: cap) else { return nil }
+        var fed = false
+        var err: NSError?
+        conv.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buf
+        }
+        guard err == nil, out.frameLength > 0 else { return nil }
+        return out
+    }
 
     // MARK: - 打断 VAD
     private func detectBarge(pcm: Data) {

@@ -45,6 +45,10 @@ final class AppModel: ObservableObject {
     @Published var micFrames = 0
     @Published var micPeak: Double = 0
     @Published var sttCount = 0
+    /// 下行诊断：UDP 收到的加密语音包数 / 成功入队播放的帧数 / 最后丢弃原因
+    @Published var rxPackets = 0
+    @Published var playFrames = 0
+    @Published var lastDrop = ""
     /// 网络自检
     let diag = NetDiagnostics.shared
 
@@ -286,7 +290,10 @@ final class AppModel: ObservableObject {
         guard status == .online else { return "" }
         let mic = engine.running ? "麦克风开" : "麦克风关"
         let vol = String(format: "%.2f", micPeak)
-        return "\(mic) · 已传 \(micFrames) 段 · 音量 \(vol) · 识别 \(sttCount) 次"
+        var line = "\(mic) · 已传 \(micFrames) 段 · 音量 \(vol) · 识别 \(sttCount) 次"
+        line += " · 收 \(rxPackets) 包 · 播 \(playFrames) 帧"
+        if playFrames == 0, !lastDrop.isEmpty { line += " · \(lastDrop)" }
+        return line
     }
 
     /// 按住约 0.5s：暂停 / 继续，连接保留。
@@ -346,6 +353,9 @@ final class AppModel: ObservableObject {
             listening = true
             sendListen("start")
             sttCount = 0
+            rxPackets = 0
+            playFrames = 0
+            lastDrop = ""
             if ProcessInfo.processInfo.environment["XZ_SELFTEST"] == "1" {
                 startSelftestFeedIfNeeded()
             } else {
@@ -412,9 +422,13 @@ final class AppModel: ObservableObject {
         frameTickAt = now
         let frames = engine.framesSent
         let peak = engine.lastPeak
+        let play = engine.playFrames
+        let drop = engine.lastDrop
         DispatchQueue.main.async {
             self.micFrames = frames
             self.micPeak = peak
+            self.playFrames = play
+            self.lastDrop = drop
         }
     }
 
@@ -563,6 +577,7 @@ extension AppModel: VoiceSocketDelegate {
     func socketAudio(_ data: Data) {
         // 下行 Opus：解码后送音频引擎播放，采样率按 hello 帧 audio_params。
         DispatchQueue.main.async {
+            self.rxPackets += 1
             self.engine.play(opus: data, sampleRate: self.downlinkSR)
         }
     }
