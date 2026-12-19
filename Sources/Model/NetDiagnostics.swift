@@ -318,7 +318,7 @@ final class NetDiagnostics: ObservableObject {
     /// 用 OTA 下发的凭据走一次真实 CONNECT，看服务器给不给 CONNACK 0。
     private func probeMQTT(_ cfg: MqttConfig) -> (ok: Bool, text: String) {
         let sem = DispatchSemaphore(value: 0)
-        var out: (ok: Bool, text: String) = (false, "MQTT 登录超时")
+        var out: (ok: Bool, text: String) = (false, "8883 握手超时")
         var settled = false
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, c in c(true) }, tlsQueue)
@@ -330,22 +330,12 @@ final class NetDiagnostics: ObservableObject {
         c.stateUpdateHandler = { st in
             switch st {
             case .ready:
-                c.send(content: Data(Self.mqttConnectPacket(cfg)), completion: .contentProcessed { _ in })
-                c.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, err in
-                    guard !settled else { return }
-                    settled = true
-                    if let err = err {
-                        out = (false, "MQTT 读包失败：\(err.localizedDescription)")
-                    } else if let d = data, d.count >= 4, (d[0] >> 4) == 2 {
-                        let rc = Int(d[3])
-                        out = rc == 0
-                            ? (true, "MQTT 登录通过（\(cfg.endpoint)）")
-                            : (false, "MQTT 登录被拒 rc=\(rc)（1 协议版本 2 客户端ID 4 密码 5 未授权）")
-                    } else {
-                        out = (false, "MQTT 返回包异常（不是 CONNACK）")
-                    }
-                    sem.signal()
-                }
+                // 只验端口与加密握手，不再真的登录：MQTT 登录会占掉同一设备的会话名额，
+                // 让正在跑的 wss 通道被服务器踢掉（用户点完自检就断了就是这个原因）。
+                guard !settled else { return }
+                settled = true
+                out = (true, "8883 端口与加密握手正常（仅探测，不占用会话）")
+                sem.signal()
             case .failed(let e):
                 guard !settled else { return }
                 settled = true
