@@ -129,22 +129,12 @@ final class AppModel: ObservableObject {
         linkStages.removeAll()
         startGen += 1
         let gen = startGen
-        // 安卓版同款：官方服务器直接连这条 wss，不问 OTA、不带 token。
-        // （问 OTA 的话，已绑定设备只会拿到 MQTT 通道，443 反而被服务器关掉。）
-        if otaServer.contains("api.tenclass.net"), !triedDirectWs {
-            triedDirectWs = true
+        // 只有一条路（安卓版同款）：直连官方 wss，不带 token、不问 OTA。
+        // 连不上就重试同一条；连续失败 3 次才去问 OTA（那是为了拿绑定码，不是换通道）。
+        if otaServer.contains("api.tenclass.net"), reconnectAttempts < 3 {
             usingMqtt = false
             preferWs = true
-            directTimer?.invalidate()
-            directTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
-                guard let self = self, !self.stopped, gen == self.startGen else { return }
-                if self.status != .online {
-                    NSLog("XZ-LINK direct-ws 4s 未连上，改走 OTA")
-                    self.socket.disconnect()
-                    self.startOta(gen: gen)
-                }
-            }
-            NSLog("XZ-LINK direct-ws %@", Self.officialWs)
+            NSLog("XZ-LINK direct %@", Self.officialWs)
             socket.connect(wsUrl: Self.officialWs, token: "")
             return
         }
@@ -587,11 +577,8 @@ extension AppModel: VoiceSocketDelegate {
             self.speaking = false
             self.listening = false
             guard !self.stopped, self.pendingCode.isEmpty else { return }
-            // 443 一旦被服务器关掉，就别再死磕它：这台设备服务器只认 MQTT。
-            // 以前这里不改策略，重连还是 WS，结果一直「Socket 未连接」空转。
             if !self.usingMqtt {
-                self.preferWs = false
-                self.linkStages.append("443 通道被关闭，改走 MQTT 语音通道")
+                self.linkStages.append("连接被关闭，稍后重试同一条")
             }
             self.scheduleReconnect(detail: "断开 \(code)")
         }
@@ -604,12 +591,7 @@ extension AppModel: VoiceSocketDelegate {
             // 很多运营商拦 8883 这类非常用端口；大叔版走 443 就没事。
             // 所以 MQTT 建连失败先自动改走 443 WebSocket，别让用户干等。
             if !self.usingMqtt {
-                // 直连阶段失败：交给 4 秒超时定时器统一收尾，避免两条路同时重连。
-                if self.directTimer != nil { return }
-                // WS 建连失败（含被关）：直接改走 MQTT，别让用户干等 20 秒。
-                self.preferWs = false
-                self.linkStages.append("443 通道不通，改走 MQTT 语音通道")
-                NSLog("XZ-FALLBACK → MQTT")
+                // 就一条路：重试同一条直连。连续失败 3 次后 start() 会去问 OTA 拿绑定码。
                 self.scheduleReconnect(detail: message)
                 return
             }
