@@ -60,12 +60,19 @@
 
   function fit() {
     if (!model) return;
-    var w = window.innerWidth, h = window.innerHeight;
-    var s = Math.min(w / model.width, h / model.height);
+    var W = window.innerWidth, H = window.innerHeight;
+    var b = null;
+    try { b = model.getLocalBounds(); } catch (e) {}
+    var mw = (b && b.width > 1) ? b.width : (model.internalModel.originalWidth || 2048);
+    var mh = (b && b.height > 1) ? b.height : (model.internalModel.originalHeight || 2048);
+    var ox = (b && b.x) || 0, oy = (b && b.y) || 0;
+    var s = Math.min(W / mw, H / mh) * 0.99;
+    model.pivot.set(0, 0);
     model.scale.set(s);
-    model.pivot.set(model.width / 2, model.height);
-    model.x = w / 2;
-    model.y = h;
+    model.x = W / 2 - (ox + mw / 2) * s;
+    model.y = H - (oy + mh) * s;
+    log('fit s=' + s.toFixed(3) + ' box=' + Math.round(mw) + 'x' + Math.round(mh)
+        + ' o=' + Math.round(ox) + ',' + Math.round(oy) + ' pos=' + Math.round(model.x) + ',' + Math.round(model.y));
   }
 
   function boot() {
@@ -103,7 +110,7 @@
         fit();
         hint.style.opacity = 0;
         window.xz.ready = true;
-        log('model ok w=' + Math.round(model.width) + ' h=' + Math.round(model.height) + ' scale=' + model.scale.x.toFixed(3));
+        log('model ok w=' + Math.round(model.width) + ' h=' + Math.round(model.height));
 
         var core = model.internalModel.coreModel;
         model.internalModel.on('beforeModelUpdate', function () {
