@@ -23,6 +23,7 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         guard let data = try? Data(contentsOf: fileURL) else {
+            NSLog("XZ-HTTP 404 \(path)")
             fail(urlSchemeTask, url: url, code: 404)
             return
         }
@@ -35,6 +36,7 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
         urlSchemeTask.didReceive(resp)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()
+        NSLog("XZ-HTTP 200 \(path) \(data.count)B \(mime)")
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
@@ -48,8 +50,9 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private func fail(_ t: WKURLSchemeTask, url: URL, code: Int) {
         guard !isStopped(t) else { return }
-        let resp = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: nil)
-        if let resp = resp { t.didReceive(resp) }
+        if let resp = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: nil) {
+            t.didReceive(resp)
+        }
         t.didFinish()
     }
 
@@ -73,16 +76,75 @@ final class Live2DSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
+/// 把网页里的 console / 报错转到系统日志，真机和 CI 都能查。
+final class WebLogBridge: NSObject, WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController,
+                              didReceive message: WKScriptMessage) {
+        NSLog("XZ-JS \(message.body)")
+    }
+
+    static let hook = """
+    (function () {
+      function send(t) { try { window.webkit.messageHandlers.xzlog.postMessage(String(t)); } catch (e) {} }
+      window.__xzlog = send;
+      send('script-start ' + location.href);
+      var ol = console.log, oe = console.error, ow = console.warn;
+      console.log = function () { send('log ' + Array.prototype.join.call(arguments, ' ')); ol && ol.apply(console, arguments); };
+      console.warn = function () { send('warn ' + Array.prototype.join.call(arguments, ' ')); ow && ow.apply(console, arguments); };
+      console.error = function () { send('err ' + Array.prototype.join.call(arguments, ' ')); oe && oe.apply(console, arguments); };
+      window.addEventListener('error', function (e) {
+        send('onerror ' + e.message + ' @' + (e.filename || '') + ':' + e.lineno + ':' + e.colno);
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e.reason;
+        send('reject ' + (r && (r.stack || r.message) ? (r.stack || r.message) : r));
+      });
+    })();
+    """
+}
+
+final class WebCoordinator: NSObject, WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        NSLog("XZ-WEB didFinish")
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        NSLog("XZ-WEB didFail \(error.localizedDescription)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        NSLog("XZ-WEB provisionalFail \(error.localizedDescription)")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NSLog("XZ-WEB 内容进程被杀，重新加载")
+        if let url = URL(string: "xz://local/index.html") {
+            webView.load(URLRequest(url: url))
+        }
+    }
+}
+
 struct Live2DWebView: UIViewRepresentable {
     @ObservedObject var xz: XiaoZhi
+
+    func makeCoordinator() -> WebCoordinator { WebCoordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
         cfg.setURLSchemeHandler(Live2DSchemeHandler(), forURLScheme: "xz")
 
+        let uc = WKUserContentController()
+        uc.add(WebLogBridge(), name: "xzlog")
+        uc.addUserScript(WKUserScript(source: WebLogBridge.hook,
+                                      injectionTime: .atDocumentStart,
+                                      forMainFrameOnly: true))
+        cfg.userContentController = uc
+
         let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.navigationDelegate = context.coordinator
         wv.isOpaque = false
         wv.backgroundColor = .black
         wv.scrollView.backgroundColor = .black

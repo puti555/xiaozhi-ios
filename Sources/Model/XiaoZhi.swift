@@ -368,7 +368,6 @@ final class XiaoZhi: ObservableObject {
             sessionId = obj["session_id"] as? String ?? ""
             statusText = "按按钮开始说话"
             NSLog("XZ-WS 已连接 session=\(sessionId)")
-            if realTimeMode { beginListening() }
 
         case "stt":
             userText = obj["text"] as? String ?? ""
@@ -401,6 +400,7 @@ final class XiaoZhi: ObservableObject {
                let rate = p["sample_rate"] as? Double {
                 downRate = rate
             }
+            restartTask?.cancel()
             isSpeaking = true
             evaluateJS("window.xz && window.xz.setSpeaking(true)")
             statusText = "正在回答…"
@@ -454,6 +454,20 @@ final class XiaoZhi: ObservableObject {
             sendJSON(["type": "listen", "state": "stop"])
         }
         statusText = "正在思考…"
+        startReplyWatchdog()
+    }
+
+    /// 服务器 12 秒没有任何回应就放行按钮，避免界面卡在「正在思考」。
+    private func startReplyWatchdog() {
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            if !self.isSpeaking && !self.isCapturing {
+                self.statusText = "没有回应，点按钮重试"
+                NSLog("XZ-WS 12s 无回应，放行")
+            }
+        }
     }
 
     private func handleSpeechEnd() {

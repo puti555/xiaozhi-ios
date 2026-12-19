@@ -36,7 +36,9 @@
      window.xz.ready                     模型就绪标志
    ------------------------------------------------------------------ */
 (function () {
-  var app, model, speaking = false, t0 = 0, ready = false;
+  var log = window.__xzlog || function (t) { console.log(t); };
+  var app = null, model = null, speaking = false, t0 = 0, started = false;
+  var hint = document.getElementById('hint');
 
   window.xz = {
     ready: false,
@@ -47,44 +49,52 @@
         group = group || 'TapBody';
         if (index === undefined || index === null) model.motion(group);
         else model.motion(group, Number(index));
-      } catch (e) { console.log('motion fail: ' + e); }
+      } catch (e) { log('motion fail ' + e); }
     },
     expression: function (name) {
       if (!model || !name) return;
-      try { model.expression(String(name)); } catch (e) { console.log('expr fail: ' + e); }
-    },
-    resetExpression: function () {
-      if (!model) return;
-      try { model.internalModel.motionManager.expressionManager.resetExpression(); } catch (e) {}
+      try { model.expression(String(name)); } catch (e) { log('expr fail ' + e); }
     },
     setScale: function (s) { if (model) { model.scale.set(Number(s) || 1); } }
   };
 
-  var hint = document.getElementById('hint');
-
   function fit() {
     if (!model) return;
     var w = window.innerWidth, h = window.innerHeight;
-    // 以「高度铺满」为基准，宽度不超出屏幕，避免裁到手臂
-    var sw = w / model.width, sh = h / model.height;
-    var s = Math.min(sw, sh);
+    var s = Math.min(w / model.width, h / model.height);
     model.scale.set(s);
+    model.pivot.set(model.width / 2, model.height);
     model.x = w / 2;
-    model.y = h;                       // 脚底贴底
-    model.pivot.y = model.height;      // 以底部为锚点
+    model.y = h;
   }
 
   function boot() {
-    app = new PIXI.Application({
-      transparent: true,
-      antialias: true,
-      autoDensity: true,
-      resolution: Math.min(window.devicePixelRatio || 1, 3),
-      width: window.innerWidth,
-      height: window.innerHeight,
-      backgroundAlpha: 0
-    });
-    document.body.appendChild(app.view);
+    if (started) return;
+    started = true;
+    log('boot start');
+    if (typeof PIXI === 'undefined') { hint.textContent = 'PIXI 未加载'; log('PIXI missing'); return; }
+    if (!PIXI.live2d || !PIXI.live2d.Live2DModel) { hint.textContent = 'Live2D 库未加载'; log('PIXI.live2d missing'); return; }
+
+    try {
+      app = new PIXI.Application({
+        autoStart: true,
+        backgroundAlpha: 0,
+        antialias: true,
+        resolution: Math.min(window.devicePixelRatio || 1, 3),
+        autoDensity: true,
+        width: window.innerWidth,
+        height: window.innerHeight
+      });
+      app.view.style.position = 'fixed';
+      app.view.style.left = '0';
+      app.view.style.top = '0';
+      document.body.appendChild(app.view);
+      log('app ok canvas=' + window.innerWidth + 'x' + window.innerHeight);
+    } catch (e) {
+      hint.textContent = '画布创建失败';
+      log('app fail ' + e);
+      return;
+    }
 
     PIXI.live2d.Live2DModel.from('Hiyori/Hiyori.model3.json', { autoInteract: false })
       .then(function (m) {
@@ -93,8 +103,8 @@
         fit();
         hint.style.opacity = 0;
         window.xz.ready = true;
+        log('model ok w=' + Math.round(model.width) + ' h=' + Math.round(model.height) + ' scale=' + model.scale.x.toFixed(3));
 
-        // 口型：说话时按正弦起伏驱动 ParamMouthOpenY（与原包一致）
         var core = model.internalModel.coreModel;
         model.internalModel.on('beforeModelUpdate', function () {
           if (!speaking) return;
@@ -103,15 +113,19 @@
           try { core.setParameterValueById('ParamMouthOpenY', v); } catch (e) {}
         });
 
-        // 常态：循环 Idle 动作组
-        try { model.motion('Idle'); } catch (e) {}
-        model.on('hit', function (areas) {
+        try {
+          var mm = model.internalModel.motionManager;
+          if (mm && mm.groups) { mm.groups.idle = mm.groups.idle || 'Idle'; }
+          model.motion('Idle');
+        } catch (e) { log('idle motion fail ' + e); }
+
+        model.on('hit', function () {
           try { model.motion('TapBody'); } catch (e) {}
         });
       })
       .catch(function (e) {
         hint.textContent = '形象加载失败';
-        console.log('model load fail: ' + e);
+        log('model fail ' + (e && (e.stack || e.message) ? (e.stack || e.message) : e));
       });
 
     window.addEventListener('resize', function () {
@@ -124,9 +138,12 @@
   if (document.readyState === 'complete') boot();
   else window.addEventListener('load', boot);
 
-  // 兜底心跳：万一模型静默失败，界面不至于一直白屏
+  setTimeout(function () { if (!started) { log('load 事件未触发，强制启动'); boot(); } }, 3000);
   setTimeout(function () {
-    if (!window.xz.ready && hint) hint.textContent = '形象未就绪（可继续语音对话）';
+    if (!window.xz.ready) {
+      log('12s 仍未就绪');
+      if (hint) hint.textContent = '形象未就绪（语音仍可用）';
+    }
   }, 12000);
 })();
 </script>
