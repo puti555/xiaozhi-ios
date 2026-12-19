@@ -197,6 +197,7 @@ final class XiaoZhi: ObservableObject {
                 return
             }
 
+            XZLog("XZ-OTA 返回字段=\(obj.keys.sorted().joined(separator: ",")) 有绑定码=\(obj["activation"] != nil)")
             // 绑定码：显示出来，但不阻断连接尝试（没绑定时服务端会立刻挂断，绑好之后自动连上）
             if let act = obj["activation"] as? [String: Any] {
                 let c = (act["code"] as? String) ?? (act["challenge"] as? String) ?? ""
