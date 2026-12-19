@@ -68,7 +68,7 @@ final class AppModel: ObservableObject {
     /// 一旦确认 8883 被拦，本会话后续都优先走 443，不再反复撞墙
     /// 链路策略：照参考包（大叔版）——只走 wss 443，音频也从 WebSocket 二进制回来。
     /// 那个包里没有任何 UDP 代码；我们之前走 MQTT + UDP，文字能到、声音到不了。
-    private var preferWs = true
+    private var preferWs = false
     /// 443 是否已经试过并失败——试过就别再在两个通道之间来回跳
     private var wsTried = false
     /// 官方地址直连 wss（安卓版同款：不问 OTA、不带 token），失败再退回 OTA 流程
@@ -146,6 +146,13 @@ final class AppModel: ObservableObject {
                 self.reconnectTimer?.invalidate()
                 self.activationChallenge = res.challenge ?? ""
                 self.pendingActivation(code: code, challenge: res.challenge ?? "")
+            } else if let mq = res.mqtt, !self.preferWs {
+                // 服务器实际开放的语音通道是 MQTT 8883；443 的 wss 会被服务端主动关闭。
+                self.fallbackWsUrl = res.wsUrl ?? ""
+                self.fallbackWsToken = res.token
+                self.usingMqtt = true
+                NSLog("XZ-LINK mqtt-first %@", mq.endpoint)
+                self.mqtt.connect(cfg: mq)
             } else if let ws = res.wsUrl, !ws.isEmpty, self.preferWs {
                 // 参考包同款：直接连 wss，建立前不碰 8883，免得同一设备会话被占。
                 self.mqtt.disconnect()
@@ -344,7 +351,7 @@ final class AppModel: ObservableObject {
 
     /// 按住约 2s：强制重连。
     func forceReconnect() {
-        preferWs = true
+        preferWs = false
         wsTried = false
         triedDirectWs = false
         socket.disconnect()
@@ -587,7 +594,7 @@ extension AppModel: VoiceSocketDelegate {
             self.listening = false
             guard !self.stopped, self.pendingCode.isEmpty else { return }
             if !self.usingMqtt {
-                self.linkStages.append("连接被关闭，稍后重试同一条")
+                self.linkStages.append("连接被关闭(code=\(code) \(reason))")
             }
             self.scheduleReconnect(detail: "断开 \(code)")
         }
@@ -597,23 +604,8 @@ extension AppModel: VoiceSocketDelegate {
         DispatchQueue.main.async {
             NSLog("XZ-LINKFAIL %@", message)
             guard !self.stopped, self.pendingCode.isEmpty else { return }
-            // 很多运营商拦 8883 这类非常用端口；大叔版走 443 就没事。
-            // 所以 MQTT 建连失败先自动改走 443 WebSocket，别让用户干等。
-            if !self.usingMqtt {
-                // 就一条路：重试同一条直连。连续失败 3 次后 start() 会去问 OTA 拿绑定码。
-                self.scheduleReconnect(detail: message)
-                return
-            }
-            if self.usingMqtt, !self.preferWs, !self.wsTried, !self.fallbackWsUrl.isEmpty {
-                self.preferWs = true
-                self.usingMqtt = false
-                self.linkStages.append("8883 不通，改走 443 通道再试")
-                self.error = "8883 端口不通，正在改用 443 通道…"
-                NSLog("XZ-FALLBACK → %@", self.fallbackWsUrl)
-                self.socket.connect(wsUrl: self.fallbackWsUrl, token: self.fallbackWsToken)
-                return
-            }
-            // 把真实原因原样带给界面，别再吞成一句「连接未建立」
+            // 443 的 wss 会被服务端主动关闭，8883 才是这台服务器真正开放的语音通道。
+            // 所以不再来回换通道：同一条重新来，真实原因原样带给界面。
             self.scheduleReconnect(detail: message)
         }
     }
