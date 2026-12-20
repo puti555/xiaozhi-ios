@@ -455,13 +455,14 @@ final class AppModel: ObservableObject {
         case "stt":
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
             sttCount += 1
+            autoTurns = 0
             kickWatchdog()
         case "llm":
             if let m = f["emotion"] as? String { mood = Self.mapMood(m) }
         case "tts":
             handleTts(f)
         case "listen":
-            if let t = f["text"] as? String, !t.isEmpty { caption = t }
+            if let t = f["text"] as? String, !t.isEmpty { caption = t; autoTurns = 0 }
         case "alert":
             error = f["message"] as? String ?? ""
         default: break
@@ -472,6 +473,7 @@ final class AppModel: ObservableObject {
         guard let state = f["state"] as? String else { return }
         switch state {
         case "start":
+            deferredListen?.cancel()
             speaking = true
             engine.speakingHint = true
             speakStartedAt = Date()
@@ -481,19 +483,39 @@ final class AppModel: ObservableObject {
             if let t = f["text"] as? String, !t.isEmpty { caption = t }
             armTtsSilenceGuard()
         case "stop":
+            autoTurns += 1
             speaking = false
             engine.speakingHint = false
             lamp = status == .paused ? .gray : .pink
             // 这一轮答完必定接着听下一句：不看旧的 listening 标志，
             // 服务器那边已经换了一轮，必须重新发一次 listen start 才会理人。
             if status == .online && mode != .manual {
-                listening = true
-                sendListen("start")
-                if !engine.running { startMicCapture() }
+                scheduleListen(after: 0.8)
                 armTtsSilenceGuard()
             }
         default: break
         }
+    }
+
+    /// 说完后延迟开聆听：给喇叭余音留出时间，不然麦克风会把余音当成你在说话
+    private func scheduleListen(after delay: Double) {
+        deferredListen?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.status == .online, self.mode != .manual, !self.speaking else { return }
+            // 自己连着说了三轮、中间用户一个字都没被识别到 —— 判定为自说自话，停下来等用户
+            if self.autoTurns >= 3 {
+                NSLog("XZ-LOOP 连续自答 %d 轮，停止自动聆听", self.autoTurns)
+                self.listening = false
+                self.autoTurns = 0
+                self.sendListen("stop")
+                return
+            }
+            self.listening = true
+            self.sendListen("start")
+            if !self.engine.running { self.startMicCapture() }
+        }
+        deferredListen = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// 会话作废后重新开一轮：先请服务端开新会话（无缝）；1.2 秒内没等到新 hello，
@@ -516,7 +538,9 @@ final class AppModel: ObservableObject {
         guard Date().timeIntervalSince(speakStartedAt) > 0.8 else { return }
         sendAbort()
         engine.stopPlayback()
+        autoTurns = 0
         speaking = false
+        engine.speakingHint = false
         listening = true
         sendListen("start")
         lamp = .pink
@@ -538,6 +562,9 @@ final class AppModel: ObservableObject {
     }
 
     private var uplinkBlockedSince: Date?
+    private var deferredListen: DispatchWorkItem?
+    /// 连续自动应答次数：用户真的被识别到（stt）就清零
+    private var autoTurns = 0
     private var speakStartedAt = Date.distantPast
     private var frameTickAt = Date.distantPast
     fileprivate func engineFrameTick() {
