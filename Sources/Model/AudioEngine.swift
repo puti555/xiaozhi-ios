@@ -80,7 +80,7 @@ final class AudioEngine {
     /// 连续缓冲在真机上万一不推进，自动退回逐块播放（声音优先，绝不静音）
     private var pnFallback = false
     private var playProbeArmed = false
-    private let playFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+
 
     /// 播放节点的连接格式 = 服务器实际采样率（一般 16k），由引擎内部一次性做连续重采样。
     /// 以前是每帧新建一个 AVAudioConverter 把 16k 转 48k：重采样器有滤波器内部状态，
@@ -158,7 +158,8 @@ final class AudioEngine {
         }
 
         // 播放器接进引擎（与采集同一套，AEC 才拿得到回声参考信号）；只挂一次。
-        ensurePlayerAttached()
+        ensurePlayerAttached(format: AVAudioFormat(standardFormatWithSampleRate: Double(AudioConst.sr),
+                                                   channels: 1)!)
         ensureOutputRouted()
         // 采集不需要把输入接进音频图（那是 voice-processing 的做法），tap 会自己拉流。
         // 绝不把麦克风接到扬声器混音器上（那是一旦 volume 失效就啸叫的隐患）
