@@ -22,6 +22,7 @@ struct ContentView: View {
                         .font(.system(size: 13))
                         .foregroundColor(.white.opacity(0.75))
                         .lineLimit(2)
+                        .onTapGesture { xz.restart() }
                     Spacer(minLength: 4)
                     Button {
                         xz.showSettings = true
@@ -36,6 +37,11 @@ struct ContentView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 Spacer()
+            }
+
+            // 未绑定：把验证码摊到脸前，避免只看到"连接不上"
+            if !xz.deviceCode.isEmpty {
+                BindCard(code: xz.deviceCode) { xz.restart() }
             }
 
             // 底部字幕 + 麦克风
@@ -123,5 +129,57 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.2), value: xz.isCapturing)
         }
         .buttonStyle(.plain)
+    }
+}
+
+
+/// 未绑定提示卡：验证码放大 + 一键复制 + 绑定说明
+struct BindCard: View {
+    let code: String
+    let onDone: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("还没把这台设备绑到你的账号")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+
+            Text(code)
+                .font(.system(size: 40, weight: .bold, design: .monospaced))
+                .foregroundColor(.cyan)
+                .kerning(6)
+
+            Text("1. 打开 xiaozhi.me 登录\n2. 输入上面 6 位数字\n3. 绑好后这里会自动消失")
+                .font(.system(size: 12))
+                .multilineTextAlignment(.center)
+                .foregroundColor(.white.opacity(0.6))
+                .lineSpacing(3)
+
+            HStack(spacing: 10) {
+                Button(copied ? "已复制" : "复制验证码") {
+                    UIPasteboard.general.string = code
+                    copied = true
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+
+                Button("我绑好了，重连") { onDone() }
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(Capsule().fill(Color.cyan.opacity(0.28)))
+            }
+            .foregroundColor(.white)
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1))
+        )
+        .padding(.horizontal, 34)
     }
 }

@@ -87,8 +87,9 @@ final class XiaoZhi: ObservableObject {
         lastAnnouncementTs = ud.integer(forKey: "xz.announcementTs")
 
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.waitsForConnectivity = true
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 20
+        cfg.waitsForConnectivity = false
         session = URLSession(configuration: cfg, delegate: wsDelegate, delegateQueue: nil)
 
         audio.volume = Float(volume)
@@ -170,6 +171,7 @@ final class XiaoZhi: ObservableObject {
         }
 
         var req = URLRequest(url: url)
+        req.timeoutInterval = 10
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("1", forHTTPHeaderField: "Protocol-Version")
@@ -184,8 +186,10 @@ final class XiaoZhi: ObservableObject {
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
+        let t0 = Date()
         do {
             let (data, resp) = try await session.data(for: req)
+            XZLog(String(format: "XZ-OTA 用时 %.2fs", Date().timeIntervalSince(t0)))
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             XZLog("XZ-OTA http=\(code) bytes=\(data.count) mac=\(macAddr)")
 
@@ -241,8 +245,10 @@ final class XiaoZhi: ObservableObject {
                 scheduleRetry(5)
             }
         } catch {
-            lastError = "似乎无法连接服务器：\(error.localizedDescription)"
-            if deviceCode.isEmpty { statusText = lastError }
+            let ns = error as NSError
+            lastError = "连不上 \(url.host ?? "服务器")（\(ns.code)）\(ns.localizedDescription)"
+            XZLog("XZ-OTA 失败 \(url.absoluteString) \(ns.domain)/\(ns.code) \(ns.localizedDescription)")
+            statusText = lastError
             connecting = false
             scheduleRetry(5)
         }
