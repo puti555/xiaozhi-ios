@@ -43,7 +43,8 @@ final class PreferencesStore: ObservableObject {
     var autoTalk: Bool = true
     var bargeIn: Bool = true
     var streamReply: Bool = true
-    var autoBarge: Bool = true
+    /// 自动打断默认关闭：没有回声消除时它只会变成"被自己的声音打断"（官方也承认这点）
+    var autoBarge: Bool = false
     var bargeLevel: Double = 0.5
     var bargeHold: Double = 0.0
     var vol: Double = 1.0
@@ -73,7 +74,7 @@ final class PreferencesStore: ObservableObject {
         autoTalk = ud.object(forKey: "autoTalk") as? Bool ?? true
         bargeIn = ud.object(forKey: "bargeIn") as? Bool ?? true
         streamReply = ud.object(forKey: "streamReply") as? Bool ?? true
-        autoBarge = ud.object(forKey: "autoBarge") as? Bool ?? true
+        autoBarge = ud.object(forKey: "autoBarge") as? Bool ?? false
         bargeLevel = ud.double(forKey: "bargeLevel")
         if bargeLevel == 0 { bargeLevel = 0.5 }
         bargeHold = ud.double(forKey: "bargeHold")

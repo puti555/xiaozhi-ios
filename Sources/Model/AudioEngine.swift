@@ -335,6 +335,9 @@ final class AudioEngine {
     /// 上层视角的"正在说话"（tts 开始了就是说话，说完了才结束）
     var isSpeakingNow: Bool { speakingHint }
 
+    /// 播放缓冲是否已经空干净（官方固件就是等这个 idle 才开麦，避免把余音当人声）
+    var isPlaybackIdle: Bool { !isPlaying }
+
     var isPlaying: Bool { (usePlayerNode && playerNode.isPlaying) || pcmOut.isActive }
 
     /// 关掉打断时清零计数，避免残留计数一开就误触
@@ -447,6 +450,8 @@ final class AudioEngine {
         // 没有系统回声消除时，只要喇叭在响，麦克风里就必然混着它自己的声音，
         // 任何阈值都分不清"你说话"和"它自己的回声"。所以播放期间一律不自动打断——
         // 这就是"它自己打断自己"的根源。要打断就点一下麦克风。
+        // 没有系统回声消除（官方也是 AEC 关闭时只给 AutoStop，不给实时打断），
+        // 播放期间任何自动判定都会变成"被自己的声音打断"。这里直接不判。
         if speakingHint || isPlaying {
             bargeFrameCount = 0
             return

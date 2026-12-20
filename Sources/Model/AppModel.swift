@@ -490,11 +490,38 @@ final class AppModel: ObservableObject {
             // 这一轮答完必定接着听下一句：不看旧的 listening 标志，
             // 服务器那边已经换了一轮，必须重新发一次 listen start 才会理人。
             if status == .online && mode != .manual {
-                scheduleListen(after: 0.8)
+                scheduleListenWhenPlaybackIdle()
                 armTtsSilenceGuard()
             }
         default: break
         }
+    }
+
+    /// 照官方固件：等播放缓冲真的排空，再开麦聆听。
+    /// 固定延时猜不准——早了会把余音当人声（一轮轮自说自话），晚了用户要先干等。
+    private func scheduleListenWhenPlaybackIdle() {
+        deferredListen?.cancel()
+        var tries = 0
+        func tick() {
+            guard status == .online, mode != .manual else { return }
+            guard !speaking else { return }
+            if engine.isPlaybackIdle || tries >= 30 {
+                if autoTurns >= 3 {
+                    NSLog("XZ-LOOP 连续自答 %d 轮，停止自动聆听", autoTurns)
+                    listening = false
+                    autoTurns = 0
+                    sendListen("stop")
+                    return
+                }
+                listening = true
+                sendListen("start")
+                if !engine.running { startMicCapture() }
+                return
+            }
+            tries += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { tick() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { tick() }
     }
 
     /// 说完后延迟开聆听：给喇叭余音留出时间，不然麦克风会把余音当成你在说话
