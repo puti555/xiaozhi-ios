@@ -75,17 +75,31 @@ final class AudioEngine {
 
     /// 播放节点固定按 48k 单声道接进混音器（只挂一次）。
     private var usePlayerNode = false
+    /// 已排进 playerNode 但还没播完的帧数（播放完成回调里减）
+    private var pnPending = 0
     /// 连续缓冲在真机上万一不推进，自动退回逐块播放（声音优先，绝不静音）
     private var pnFallback = false
     private var playProbeArmed = false
     private let playFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
 
-    private func ensurePlayerAttached() {
-        if !playerAttached {
+    /// 播放节点的连接格式 = 服务器实际采样率（一般 16k），由引擎内部一次性做连续重采样。
+    /// 以前是每帧新建一个 AVAudioConverter 把 16k 转 48k：重采样器有滤波器内部状态，
+    /// 每帧重建就等于每帧从零起振，帧边界必然跳变——那串"哒哒哒/滴滴滴"就是这么来的。
+    private var playNodeFormat: AVAudioFormat?
+    private func ensurePlayerAttached(format: AVAudioFormat) {
+        if let f = playNodeFormat, f.sampleRate == format.sampleRate,
+           f.channelCount == format.channelCount { return }
+        if playerAttached {
+            playerNode.stop()
+            engine.disconnectNodeOutput(playerNode)
+        } else {
             engine.attach(playerNode)
-            engine.connect(playerNode, to: engine.mainMixerNode, format: playFormat)
             playerAttached = true
         }
+        engine.connect(playerNode, to: engine.mainMixerNode, format: format)
+        playNodeFormat = format
+        if engine.isRunning { playerNode.play() }
+        NSLog("XZ-AUDIO PLAY-FMT %.0f", format.sampleRate)
     }
 
     private var inputMixer: AVAudioMixerNode?
@@ -147,6 +161,13 @@ final class AudioEngine {
         ensurePlayerAttached()
         ensureOutputRouted()
         // 采集不需要把输入接进音频图（那是 voice-processing 的做法），tap 会自己拉流。
+        // 绝不把麦克风接到扬声器混音器上（那是一旦 volume 失效就啸叫的隐患）
+        if inputMixer != nil, let m = inputMixer {
+            engine.disconnectNodeOutput(engine.inputNode)
+            engine.disconnectNodeOutput(m)
+            engine.detach(m)
+            inputMixer = nil
+        }
         let inFmt = input.outputFormat(forBus: 0)
         NSLog("XZ-MIC 输入格式 %dch@%.0f", inFmt.channelCount, inFmt.sampleRate)
 
@@ -190,7 +211,6 @@ final class AudioEngine {
         usePlayerNode = engine.isRunning
         pnFallback = false
         NSLog("XZ-MIC PLAY-PATH %@", usePlayerNode ? "playerNode" : "fallback")
-        ensureOutEngine()
         running = true
         scheduleNoDataProbe()
     }
@@ -338,7 +358,7 @@ final class AudioEngine {
     /// 播放缓冲是否已经空干净（官方固件就是等这个 idle 才开麦，避免把余音当人声）
     var isPlaybackIdle: Bool { !isPlaying }
 
-    var isPlaying: Bool { (usePlayerNode && playerNode.isPlaying) || pcmOut.isActive }
+    var isPlaying: Bool { (usePlayerNode && playerNode.isPlaying && pnPending > 0) || pcmOut.isActive }
 
     /// 关掉打断时清零计数，避免残留计数一开就误触
     func bargeLevelReset() { bargeFrameCount = 0 }
@@ -362,6 +382,7 @@ final class AudioEngine {
     }
 
     func stopPlayback() {
+        pnPending = 0
         if playerNode.isPlaying { playerNode.stop() }
         pcmOut.stop()
     }
@@ -403,9 +424,17 @@ final class AudioEngine {
         }
         // 主通道：直接排进 playerNode，块与块首尾相接，不会有拼接的咔哒声。
         if usePlayerNode, !pnFallback, engine.isRunning,
-           let buf = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) {
+           let fmt = AVAudioFormat(standardFormatWithSampleRate: Double(max(8000, sampleRate)), channels: 1) {
+            ensurePlayerAttached(format: fmt)
+        }
+        if usePlayerNode, !pnFallback, engine.isRunning,
+           let buf = Self.makeFloatBuffer(pcm: pcm, sampleRate: sampleRate) {
             if !playerNode.isPlaying { playerNode.play() }
-            playerNode.scheduleBuffer(buf, completionHandler: nil)
+            if pcmOut.isActive { pcmOut.stop() }
+            pnPending += 1
+            playerNode.scheduleBuffer(buf) { [weak self] in
+                DispatchQueue.main.async { self?.pnPending = max(0, (self?.pnPending ?? 1) - 1) }
+            }
             armPlayProbeIfNeeded()
             playFrames &+= 1
             playCount &+= 1
@@ -509,7 +538,23 @@ final class AudioEngine {
         return Data(bytes: channel, count: count * MemoryLayout<Int16>.size)
     }
 
-    /// 解码得到的 Int16@服务器采样率 -> 48k 单声道 Float，供播放节点入队。
+    /// 解码得到的 Int16 -> 同采样率单声道 Float32，直接入播放节点（不做任何重采样）。
+    private static func makeFloatBuffer(pcm: Data, sampleRate: Int) -> AVAudioPCMBuffer? {
+        let n = pcm.count / MemoryLayout<Int16>.size
+        guard n > 0,
+              let fmt = AVAudioFormat(standardFormatWithSampleRate: Double(max(8000, sampleRate)),
+                                      channels: 1),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n)),
+              let dst = buf.floatChannelData?[0] else { return nil }
+        buf.frameLength = AVAudioFrameCount(n)
+        pcm.withUnsafeBytes { raw in
+            guard let src = raw.baseAddress?.assumingMemoryBound(to: Int16.self) else { return }
+            for i in 0..<n { dst[i] = Float(src[i]) / 32768.0 }
+        }
+        return buf
+    }
+
+    /// 旧实现（保留未用）：逐帧重采样到 48k，会有帧边界跳变。
     private static func makePlayBuffer(pcm: Data, sampleRate: Int, outRate: Double) -> AVAudioPCMBuffer? {
         let n = pcm.count / MemoryLayout<Int16>.size
         guard n > 0,
