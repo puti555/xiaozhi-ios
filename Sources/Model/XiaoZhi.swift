@@ -286,7 +286,7 @@ final class XiaoZhi: ObservableObject {
                 if self.stoppedByUser || self.deviceCode.isEmpty { break }
                 var req = URLRequest(url: url)
                 req.httpMethod = "POST"
-                req.timeoutInterval = 8
+                req.timeoutInterval = 15
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.setValue(self.macAddr.uppercased(), forHTTPHeaderField: "Device-Id")
                 req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
@@ -308,7 +308,7 @@ final class XiaoZhi: ObservableObject {
                 } catch {
                     XZLog("XZ-ACT 失败 \(error.localizedDescription)")
                 }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
             self?.activateTask = nil
         }
