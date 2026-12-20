@@ -75,6 +75,9 @@ final class AudioEngine {
 
     /// 播放节点固定按 48k 单声道接进混音器（只挂一次）。
     private var usePlayerNode = false
+    /// 连续缓冲在真机上万一不推进，自动退回逐块播放（声音优先，绝不静音）
+    private var pnFallback = false
+    private var playProbeArmed = false
     private let playFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
 
     private func ensurePlayerAttached() {
@@ -182,7 +185,10 @@ final class AudioEngine {
         engine.prepare()
         try engine.start()
         playerNode.play()
-        usePlayerNode = false   // 连续缓冲在真机上不出声，声音优先，走逐块播
+        // 连续缓冲播放（块与块首尾相接，没有拼接杂音）。不碰 voice-processing，
+        // 万一这套在真机上不推进，播放探针会自动切回逐块播，不会出现没声音。
+        usePlayerNode = engine.isRunning
+        pnFallback = false
         NSLog("XZ-MIC PLAY-PATH %@", usePlayerNode ? "playerNode" : "fallback")
         ensureOutEngine()
         running = true
@@ -335,6 +341,23 @@ final class AudioEngine {
     func bargeLevelReset() { bargeFrameCount = 0 }
 
     /// 立刻掐掉正在播和排队的声音（打断 / 收尾用）。
+    /// 1.2 秒内播放位置一点没走，就认定这条通道不出声，切回逐块播（兜底，不是猜）
+    private func armPlayProbeIfNeeded() {
+        guard !playProbeArmed else { return }
+        playProbeArmed = true
+        let before = playerNode.lastRenderTime.flatMap { playerNode.playerTime(forNodeTime: $0)?.sampleTime } ?? -1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, self.usePlayerNode, !self.pnFallback else { return }
+            let now = self.playerNode.lastRenderTime.flatMap { self.playerNode.playerTime(forNodeTime: $0)?.sampleTime } ?? -1
+            if before < 0 || now < 0 || Double(now - before) < self.outRate * 0.2 {
+                NSLog("XZ-PN 没推进(%.0f→%.0f)，切回逐块播放", Double(before), Double(now))
+                self.pnFallback = true
+            } else {
+                NSLog("XZ-PN 正常推进 %@", "ok")
+            }
+        }
+    }
+
     func stopPlayback() {
         if playerNode.isPlaying { playerNode.stop() }
         pcmOut.stop()
@@ -376,9 +399,11 @@ final class AudioEngine {
             lastDrop = "解码失败 \(opus.count)B@\(sampleRate)"; return
         }
         // 主通道：直接排进 playerNode，块与块首尾相接，不会有拼接的咔哒声。
-        if usePlayerNode, engine.isRunning, let buf = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) {
+        if usePlayerNode, !pnFallback, engine.isRunning,
+           let buf = Self.makePlayBuffer(pcm: pcm, sampleRate: sampleRate, outRate: outRate) {
             if !playerNode.isPlaying { playerNode.play() }
             playerNode.scheduleBuffer(buf, completionHandler: nil)
+            armPlayProbeIfNeeded()
             playFrames &+= 1
             playCount &+= 1
             if playCount == 1 || playCount % 50 == 0 { NSLog("XZ-PN ENQ n=%d", playCount) }
