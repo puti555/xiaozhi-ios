@@ -96,8 +96,23 @@ final class PcmPlayer {
     }
 
     /// 44 字节 WAV 头 + PCM(S16LE mono)
+    /// 每块首尾各做 6ms 淡入淡出：块与块拼接处不再有"咔"的一声（杂音就来自这里）。
     private static func wav(from pcm: Data, sampleRate: Int) -> Data? {
         guard pcm.count > 0 else { return nil }
+        var pcm = pcm
+        let n = pcm.count / 2
+        let fade = min(n / 2, max(8, sampleRate * 6 / 1000))
+        if fade > 1 {
+            pcm.withUnsafeMutableBytes { raw in
+                guard let p = raw.bindMemory(to: Int16.self).baseAddress else { return }
+                for i in 0..<fade {
+                    let g = Float(i) / Float(fade)
+                    p[i] = Int16(Float(p[i]) * g)
+                    let j = n - 1 - i
+                    p[j] = Int16(Float(p[j]) * g)
+                }
+            }
+        }
         var d = Data()
         func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
         func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
