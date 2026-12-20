@@ -77,6 +77,19 @@ final class XiaoZhi: ObservableObject {
     private var retryScheduled = false
     private var lastAnnouncementTs: Int
 
+    // MARK: - MQTT + UDP 传输（官方服务端唯一还开着的语音通道）
+
+    private var mqtt: MqttLink?
+    private var udp: UdpAudioLink?
+    private var mqttCreds: MqttLink.Creds?
+    private var wsFallbackURL = ""
+    private var udpUp = false
+    /// 语音通道方式：0=自动（先 MQTT，失败再退 WebSocket）1=只用 MQTT 2=只用 WebSocket
+    @Published var transportMode: Int {
+        didSet { d.set(transportMode, forKey: "xz.transport") }
+    }
+    @Published var transportLabel = ""
+
     init() {
         let ud = UserDefaults.standard
         wsAddr = ud.string(forKey: "xz.wsAddr") ?? Self.tenclassWS
@@ -89,6 +102,7 @@ final class XiaoZhi: ObservableObject {
         useTenclass = (ud.object(forKey: "xz.tenclass") as? Bool) ?? true
         activationInput = ud.string(forKey: "xz.activation") ?? ""
         lastAnnouncementTs = ud.integer(forKey: "xz.announcementTs")
+        transportMode = ud.object(forKey: "xz.transport") as? Int ?? 0
 
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
@@ -255,8 +269,34 @@ final class XiaoZhi: ObservableObject {
             if let wsObj = obj["websocket"] as? [String: Any],
                let wsURL = wsObj["url"] as? String, !wsURL.isEmpty {
                 token = wsObj["token"] as? String ?? ""
-                if !connected { connect(wsURL) }
-            } else {
+                wsFallbackURL = wsURL
+            }
+
+            // MQTT 凭据：官方服务端现在把语音控制放在这条通道上（WebSocket 会被它自己 1.1 秒掐掉）
+            if let mo = obj["mqtt"] as? [String: Any],
+               let ep = mo["endpoint"] as? String, !ep.isEmpty,
+               let cid = mo["client_id"] as? String, !cid.isEmpty,
+               let usr = mo["username"] as? String,
+               let pwd = mo["password"] as? String {
+                let port = UInt16(truncatingIfNeeded: (mo["port"] as? Int) ?? 8883)
+                mqttCreds = MqttLink.Creds(host: ep,
+                                           port: port == 0 ? 8883 : port,
+                                           clientId: cid,
+                                           username: usr,
+                                           password: pwd,
+                                           publishTopic: (mo["publish_topic"] as? String) ?? "device-server",
+                                           useTLS: true)
+                XZLog("XZ-OTA 拿到 MQTT 凭据 \(ep):\(port) topic=\(mqttCreds?.publishTopic ?? "-")")
+            }
+
+            if !connected, !mqttIsBusy {
+                let wantWS = (transportMode == 2) || (mqttCreds == nil)
+                if wantWS {
+                    if !wsFallbackURL.isEmpty { connect(wsFallbackURL) }
+                } else {
+                    connectMqtt()
+                }
+            } else if connected == false, wsFallbackURL.isEmpty, mqttCreds == nil {
                 connecting = false
                 if deviceCode.isEmpty {
                     lastError = "服务器未返回语音通道地址"
@@ -327,6 +367,86 @@ final class XiaoZhi: ObservableObject {
             if self.connected { return }
             await self.ota()
         }
+    }
+
+    // MARK: - MQTT + UDP 传输
+
+    private var mqttIsBusy: Bool { mqtt != nil }
+
+    private func connectMqtt() {
+        guard let creds = mqttCreds else {
+            if !wsFallbackURL.isEmpty { connect(wsFallbackURL) }
+            return
+        }
+        teardownSocket()
+        connecting = true
+        let link = MqttLink(creds: creds)
+        mqtt = link
+        transportLabel = "MQTT"
+        XZLog("XZ-MQTT 开始连接 \(creds.host)")
+
+        link.onReady = { [weak self] in
+            Task { @MainActor in self?.sendUdpHello() }
+        }
+        link.onMessage = { [weak self] topic, data in
+            let text = String(data: data, encoding: .utf8) ?? ""
+            Task { @MainActor in
+                guard let self = self, self.mqtt === link else { return }
+                _ = topic
+                self.handleJSON(text)
+            }
+        }
+        link.onClosed = { [weak self] why in
+            Task { @MainActor in
+                guard let self = self, self.mqtt === link else { return }
+                self.lastError = "MQTT \(why)"
+                self.handleDisconnect()
+            }
+        }
+        link.start()
+    }
+
+    /// 只在 UDP 通道上说话：hello 用 version 3 + transport=udp，服务端回 hello 里带 udp.key/nonce
+    private func sendUdpHello() {
+        let hello: [String: Any] = [
+            "type": "hello",
+            "version": 3,
+            "transport": "udp",
+            "features": ["mcp": true, "mcp_20260728": true, "udp_probe": true, "aec": false, "glyph_push": false],
+            "audio_params": ["format": "opus", "sample_rate": 16000, "channels": 1, "frame_duration": 60]
+        ]
+        sendJSON(hello)
+        XZLog("XZ-MQTT hello(v3,udp) 已发")
+    }
+
+    private func openUdp(_ obj: [String: Any]) {
+        guard let u = obj["udp"] as? [String: Any],
+              let host = u["server"] as? String,
+              let port = u["port"] as? Int,
+              let keyHex = u["key"] as? String,
+              let nonceHex = u["nonce"] as? String,
+              let key = Data(hex: keyHex), let nonce = Data(hex: nonceHex),
+              key.count == 16, nonce.count == 16 else {
+            XZLog("XZ-UDP hello 里没有可用的 udp 参数")
+            return
+        }
+        udp?.stop()
+        let link = UdpAudioLink(params: .init(host: host, port: UInt16(truncatingIfNeeded: port), key: key, nonce: nonce))
+        udp = link
+        udpUp = true
+        link.onAudio = { [weak self] payload, _ in
+            Task { @MainActor in self?.handleAudio(payload) }
+        }
+        link.onClosed = { [weak self] why in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.udpUp = false
+                XZLog("XZ-UDP 关闭 \(why)")
+            }
+        }
+        link.start()
+        transportLabel = "MQTT+UDP"
+        XZLog("XZ-UDP 参数到位 \(host):\(port)")
     }
 
     // MARK: - WebSocket
@@ -445,10 +565,17 @@ final class XiaoZhi: ObservableObject {
         keepAliveTask?.cancel(); keepAliveTask = nil
         ws?.cancel(with: .goingAway, reason: nil)
         ws = nil
+        udp?.stop(); udp = nil
+        udpUp = false
+        mqtt?.stop(); mqtt = nil
         connecting = false
     }
 
     private func sendText(_ s: String) {
+        if let m = mqtt {
+            m.publish(s)
+            return
+        }
         ws?.send(.string(s)) { err in
             if let err = err { XZLog("XZ-WS 发送失败: \(err.localizedDescription)") }
         }
@@ -462,6 +589,10 @@ final class XiaoZhi: ObservableObject {
 
     private func sendBinary(_ data: Data) {
         guard connected else { return }
+        if let u = udp {
+            u.send(opus: data, timestamp: UInt32(ProcessInfo.processInfo.systemUptime * 1000))
+            return
+        }
         ws?.send(.data(data)) { _ in }
     }
 
@@ -483,8 +614,11 @@ final class XiaoZhi: ObservableObject {
             retryScheduled = false
             deviceCode = ""
             sessionId = obj["session_id"] as? String ?? ""
+            if let p = obj["audio_params"] as? [String: Any],
+               let rate = p["sample_rate"] as? Double { downRate = rate }
             statusText = "按按钮开始说话"
-            XZLog("XZ-WS 已连接 session=\(sessionId)")
+            if mqtt != nil, obj["udp"] != nil { openUdp(obj) }
+            XZLog("XZ-通道 已连接(\(transportLabel)) session=\(sessionId)")
 
         case "stt":
             userText = obj["text"] as? String ?? ""
@@ -639,5 +773,22 @@ final class WSDelegate: NSObject, URLSessionWebSocketDelegate {
                     reason: Data?) {
         let r = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         XZLog("XZ-WS 服务端关闭 code=\(closeCode.rawValue) reason=\(r)")
+    }
+}
+
+extension Data {
+    /// "0a1b2c…" 十六进制串转字节
+    init?(hex: String) {
+        let s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.count % 2 == 0, !s.isEmpty else { return nil }
+        var out = Data(capacity: s.count / 2)
+        var idx = s.startIndex
+        while idx < s.endIndex {
+            let next = s.index(idx, offsetBy: 2)
+            guard let b = UInt8(s[idx..<next], radix: 16) else { return nil }
+            out.append(b)
+            idx = next
+        }
+        self = out
     }
 }
