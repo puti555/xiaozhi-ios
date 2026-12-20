@@ -59,6 +59,8 @@ final class XiaoZhi: ObservableObject {
     /// 服务端对握手细节（大小写 / 是否带 Authorization）可能挑剔：连续秒断就换一种发法，哪种能稳住就用哪种
     private var wsVariant = UserDefaults.standard.integer(forKey: "xz.wsVariant")
     private var quickFailStreak = 0
+    /// 服务端说"没绑定码"（认为已绑定）却每次都掐线的次数
+    @Published var staleBindCount = 0
     private var openedAt: Date?
     private var receiveTask: Task<Void, Never>?
     private var keepAliveTask: Task<Void, Never>?
@@ -113,6 +115,18 @@ final class XiaoZhi: ObservableObject {
         stoppedByUser = false
         audio.activateSession()
         Task { await ota() }
+    }
+
+    /// 把本机当成一台全新设备：新 MAC + 新 Client-Id，需要重新绑一次验证码
+    func becomeNewDevice() {
+        DeviceIdentity.shared.reset()
+        let newMac = DeviceIdentity.shared.deviceId
+        macAddr = newMac
+        d.removeObject(forKey: "xz.macAddr")
+        deviceCode = ""
+        staleBindCount = 0
+        XZLog("XZ-APP 重置为新设备 mac=\(newMac)")
+        restart()
     }
 
     func restart() {
@@ -363,6 +377,7 @@ final class XiaoZhi: ObservableObject {
             let quick = openedAt != nil && lived < 2.0
             openedAt = nil
             if quick {
+                if deviceCode.isEmpty { staleBindCount += 1 }
                 quickFailStreak += 1
                 if quickFailStreak >= 2 {
                     wsVariant = (wsVariant + 1) % 3

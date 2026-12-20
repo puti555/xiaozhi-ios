@@ -42,6 +42,10 @@ struct ContentView: View {
             // 未绑定：把验证码摊到脸前，避免只看到"连接不上"
             if !xz.deviceCode.isEmpty {
                 BindCard(code: xz.deviceCode) { xz.restart() }
+            } else if xz.staleBindCount >= 3 && !xz.connected {
+                StaleBindCard(count: xz.staleBindCount,
+                              onRetry: { xz.restart() },
+                              onReset: { xz.becomeNewDevice() })
             }
 
             // 底部字幕 + 麦克风
@@ -169,6 +173,48 @@ struct BindCard: View {
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .background(Capsule().fill(Color.cyan.opacity(0.28)))
+            }
+            .foregroundColor(.white)
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(white: 0.07))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.6), radius: 24, y: 8)
+        )
+        .padding(.horizontal, 30)
+    }
+}
+
+
+/// 服务端认为"已绑定"却每次都掐线：多半是旧设备记录坏了/被删了，重置成新设备最省事
+struct StaleBindCard: View {
+    let count: Int
+    let onRetry: () -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("这台设备在服务器上状态不对")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+            Text("服务器不给你验证码（认为已绑定），但每次连上就断开（已 \(count) 次）。\n多半是控制台里这台设备的旧记录坏了或已被删。")
+                .font(.system(size: 12))
+                .multilineTextAlignment(.center)
+                .foregroundColor(.white.opacity(0.78))
+                .lineSpacing(4)
+            HStack(spacing: 10) {
+                Button("重试一次") { onRetry() }
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                Button("重置成新设备") { onReset() }
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(Capsule().fill(Color.orange.opacity(0.30)))
             }
             .foregroundColor(.white)
             .buttonStyle(.plain)
