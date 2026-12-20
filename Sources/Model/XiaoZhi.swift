@@ -44,6 +44,8 @@ final class XiaoZhi: ObservableObject {
     @Published var emotion = ""
     @Published var level: Float = 0
     @Published var deviceCode = ""
+    private var activationChallenge = ""
+    private var activateTask: Task<Void, Never>?
     @Published var showSettings = false
     @Published var alert: NoticeAlert?
     @Published var lastError = ""
@@ -119,6 +121,7 @@ final class XiaoZhi: ObservableObject {
 
     /// 把本机当成一台全新设备：新 MAC + 新 Client-Id，需要重新绑一次验证码
     func becomeNewDevice() {
+        activateTask?.cancel(); activateTask = nil
         DeviceIdentity.shared.reset()
         let newMac = DeviceIdentity.shared.deviceId
         macAddr = newMac
@@ -137,6 +140,7 @@ final class XiaoZhi: ObservableObject {
 
     func stop() {
         stoppedByUser = true
+        activateTask?.cancel(); activateTask = nil
         retryTask?.cancel(); retryTask = nil
         retryScheduled = false
         audio.shutdown()
@@ -222,7 +226,9 @@ final class XiaoZhi: ObservableObject {
                 if !c.isEmpty {
                     XZLog("XZ-OTA 未绑定 验证码=\(c)")
                     deviceCode = c
+                    activationChallenge = (act["challenge"] as? String) ?? ""
                     statusText = "请登录控制台输入验证码：\(c)"
+                    startActivationPolling()
                 }
             }
 
@@ -265,6 +271,46 @@ final class XiaoZhi: ObservableObject {
             statusText = lastError
             connecting = false
             scheduleRetry(5)
+        }
+    }
+
+    /// 控制台里输完验证码后，靠这个轮询第一时间发现"绑定完成"，随即重新取配置并连上
+    private func startActivationPolling() {
+        guard activateTask == nil else { return }
+        let otaBase = effectiveOTA.hasSuffix("/") ? effectiveOTA : effectiveOTA + "/"
+        guard let url = URL(string: otaBase + "activate") else { return }
+        XZLog("XZ-ACT 开始轮询绑定状态 \(url.absoluteString)")
+        activateTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self else { return }
+                if self.stoppedByUser || self.deviceCode.isEmpty { break }
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 8
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue(self.macAddr.uppercased(), forHTTPHeaderField: "Device-Id")
+                req.setValue(DeviceIdentity.shared.clientId, forHTTPHeaderField: "Client-Id")
+                req.setValue("1", forHTTPHeaderField: "Activation-Version")
+                req.setValue("1", forHTTPHeaderField: "Protocol-Version")
+                req.httpBody = Data("{}".utf8)
+                do {
+                    let (data, resp) = try await self.session.data(for: req)
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    let body = String(data: data, encoding: .utf8) ?? ""
+                    XZLog("XZ-ACT http=\(code) \(body.prefix(120))")
+                    if code == 200 {
+                        XZLog("XZ-ACT 绑定完成，重新取配置")
+                        self.deviceCode = ""
+                        self.activateTask = nil
+                        await self.ota()
+                        return
+                    }
+                } catch {
+                    XZLog("XZ-ACT 失败 \(error.localizedDescription)")
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+            self?.activateTask = nil
         }
     }
 
