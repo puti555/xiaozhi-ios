@@ -151,10 +151,10 @@ struct BindCard: View {
                 .kerning(6)
 
             Text("1. 打开 xiaozhi.me 登录\n2. 输入上面 6 位数字\n3. 绑好后这里会自动消失")
-                .font(.system(size: 12))
+                .font(.system(size: 12.5))
                 .multilineTextAlignment(.center)
-                .foregroundColor(.white.opacity(0.6))
-                .lineSpacing(3)
+                .foregroundColor(.white.opacity(0.78))
+                .lineSpacing(4)
 
             HStack(spacing: 10) {
                 Button(copied ? "已复制" : "复制验证码") {
@@ -176,10 +176,11 @@ struct BindCard: View {
         .padding(18)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.white.opacity(0.06))
+                .fill(Color(white: 0.07))
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 1))
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.6), radius: 24, y: 8)
         )
-        .padding(.horizontal, 34)
+        .padding(.horizontal, 30)
     }
 }
