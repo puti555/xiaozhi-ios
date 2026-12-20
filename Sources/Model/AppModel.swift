@@ -478,6 +478,7 @@ final class AppModel: ObservableObject {
         switch state {
         case "start":
             speaking = true
+            engine.speakingHint = true
             speakStartedAt = Date()
             lamp = .green
             armTtsSilenceGuard()
@@ -486,6 +487,7 @@ final class AppModel: ObservableObject {
             armTtsSilenceGuard()
         case "stop":
             speaking = false
+            engine.speakingHint = false
             lamp = status == .paused ? .gray : .pink
             // 这一轮答完必定接着听下一句：不看旧的 listening 标志，
             // 服务器那边已经换了一轮，必须重新发一次 listen start 才会理人。
@@ -551,7 +553,7 @@ final class AppModel: ObservableObject {
         let peak = engine.lastPeak
         let play = engine.playFrames
         let drop = engine.lastDrop
-        engine.bargeEnabled = PreferencesStore.shared.autoBarge || mode == .realtime
+        engine.bargeEnabled = PreferencesStore.shared.autoBarge
         // 自愈：麦克风明显在进人声，服务器 20 秒一点回应都没有 —— 这条链路已经死了
         // （会话作废 / 上行被堵 / 端口失效都表现成这样），自己重来一遍，别让用户点。
         if status == .online, engine.running, speaking == false {

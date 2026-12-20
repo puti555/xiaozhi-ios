@@ -414,6 +414,13 @@ final class AudioEngine {
     // MARK: - 打断 VAD
     private func detectBarge(pcm: Data) {
         guard bargeEnabled else { bargeFrameCount = 0; return }
+        // 没有系统回声消除时，只要喇叭在响，麦克风里就必然混着它自己的声音，
+        // 任何阈值都分不清"你说话"和"它自己的回声"。所以播放期间一律不自动打断——
+        // 这就是"它自己打断自己"的根源。要打断就点一下麦克风。
+        if speakingHint || isPlaying {
+            bargeFrameCount = 0
+            return
+        }
         let rms = Self.rms(pcm)
         // 喇叭在响的时候，麦克风会把自己的声音收回来（回声），
         // 这时门槛抬高、要求连续更久，避免小智被自己的声音打断。
