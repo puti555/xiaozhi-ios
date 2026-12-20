@@ -55,6 +55,8 @@ final class AudioEngine {
     var rmsThreshold: Double = 0.08
     /// 用户设置里的「打断」开关；关掉就永不打断
     var bargeEnabled = true
+    /// 小智是否正在说话（由上层 tts start/stop 同步），用来彻底禁掉播放中的自动打断
+    var speakingHint = false
 
     private var bargeFrameCount = 0
     /// tap 是否真的装上了：没装就 removeTap 会抛 ObjC 异常直接闪退（绑定成功那一下最常触发）
