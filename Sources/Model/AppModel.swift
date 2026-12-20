@@ -394,14 +394,9 @@ final class AppModel: ObservableObject {
         // 以前一直上行，喇叭的声音被麦克风收回去，服务器听着像"用户在说话"，
         // 就把自己的回复掐了（关掉 App 里的自动打断也没用，那边是服务端在判）。
         guard status == .online else { return }
-        // 回声消除开着就全双工：小智说话时也照常上行，你随时插话它才听得见、才打得断。
-        // 只有 AEC 没起来的极端情况才退回半双工（最多挡 4 秒）。
-        if speaking, !engine.voiceProcessingOn {
-            if uplinkBlockedSince == nil { uplinkBlockedSince = Date() }
-            if let t = uplinkBlockedSince, Date().timeIntervalSince(t) < 4 { return }
-        } else {
-            uplinkBlockedSince = nil
-        }
+        // 说话就只是说话：它在出声的时候一个字节都不往上送；说完立刻切回聆听。
+        // 聆听就只是聆听：只在聆听时上行。没有第二种情况。
+        if speaking || engine.isSpeakingNow { return }
         if usingMqtt { mqtt.sendAudio(opus) } else { socket.sendAudio(opus) }
     }
 
@@ -559,8 +554,8 @@ final class AppModel: ObservableObject {
         if status == .online, engine.running, speaking == false {
             if peak > 0.05 { lastVoiceAt = now }
             let silent = now.timeIntervalSince(lastServerAt)
-            if Date().timeIntervalSince(lastVoiceAt) < 3, silent > 6 {
-                NSLog("XZ-HEAL 6s 有声无回应，整条重连")
+            if Date().timeIntervalSince(lastVoiceAt) < 3, silent > 15 {
+                NSLog("XZ-HEAL 15s 有声无回应，整条重连")
                 linkStages.append("自己发现没回应，正在重连…")
                 lastVoiceAt = Date.distantPast
                 lastServerAt = Date()

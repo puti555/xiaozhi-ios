@@ -326,6 +326,9 @@ final class AudioEngine {
     /// 系统回声消除是否真的开着：开着才能全双工（边播边听、随时插话）
     var voiceProcessingOn: Bool { engine.inputNode.isVoiceProcessingEnabled }
 
+    /// 上层视角的"正在说话"（tts 开始了就是说话，说完了才结束）
+    var isSpeakingNow: Bool { speakingHint }
+
     var isPlaying: Bool { (usePlayerNode && playerNode.isPlaying) || pcmOut.isActive }
 
     /// 关掉打断时清零计数，避免残留计数一开就误触
