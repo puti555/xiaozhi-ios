@@ -176,6 +176,15 @@ final class AudioIO {
         }
     }
 
+    func stopCapture() {
+        guard capturing || startingCapture else { return }
+        if capturing { engine.inputNode.removeTap(onBus: 0) }
+        capturing = false
+        startingCapture = false
+        pending.removeAll(keepingCapacity: true)
+        XZLog("XZ-AUDIO 停止采集")
+    }
+
     var isCapturing: Bool { capturing }
 
     private func handleInput(_ buffer: AVAudioPCMBuffer) {
