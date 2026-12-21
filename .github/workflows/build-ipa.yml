@@ -67,6 +67,8 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
           (xcrun simctl launch --console-pty "$UDID" com.huihongcloud.xiaozhi2 > run.log 2>&1 &) || true
+          sleep 3
+          xcrun simctl launch "$UDID" com.huihongcloud.xiaozhi2 2>&1 | head -5 || true
           sleep 18
           xcrun simctl io "$UDID" screenshot sim-18s.png || true
           sleep 12
@@ -79,7 +81,8 @@ jobs:
           if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q xiaozhi2; then
             echo "✅ 首屏起来了，没有闪退"
           else
-            echo "❌ 启动即退出，下面是崩溃报告"
+            echo "❌ 启动即退出，下面是运行输出与崩溃报告"
+            echo "--- run.log ---"; tail -80 run.log || true
             for f in ~/Library/Logs/DiagnosticReports/*.ips; do
               [ -f "$f" ] && { echo "=== $f ==="; head -c 3000 "$f"; echo; }
             done
