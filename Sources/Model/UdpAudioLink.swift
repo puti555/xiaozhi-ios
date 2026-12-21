@@ -18,9 +18,13 @@ final class UdpAudioLink {
     private var closed = false
     private var seq: UInt32 = 0
     private var remoteSeq: UInt32 = 0
+    private var probeSeq: UInt32 = 0
+    private var pongTimer: DispatchSourceTimer?
 
     var onAudio: ((Data, Double) -> Void)?
     var onClosed: ((String) -> Void)?
+    var onHealthy: (() -> Void)?
+    private var pongOK = false
 
     init(params: Params) { self.p = params }
 
@@ -53,6 +57,7 @@ final class UdpAudioLink {
     func stop() {
         guard !closed else { return }
         closed = true
+        pongTimer?.cancel(); pongTimer = nil
         conn?.cancel(); conn = nil
     }
 
@@ -77,23 +82,43 @@ final class UdpAudioLink {
         c.send(content: d, completion: .contentProcessed { _ in })
     }
 
-    /// PING：同头部 + 16 字节截断 HMAC-SHA256，用来确认 UDP 双向可达
+    /// PING：16 字节头（payload_len=16，timestamp 恒 0）+ 16 字节截断 HMAC-SHA256，
+    /// 与服务端 UdpProbe 的校验严格一致，任一处不同都会被丢弃、收不到 PONG。
     private func ping() {
         guard let c = conn else { return }
-        seq &+= 1
+        probeSeq &+= 1
         var h = p.nonce
-        h[0] = 0x02; h[1] = 0x00
-        h[2] = 0; h[3] = 0
-        let ts = UInt32(Date().timeIntervalSince1970)
-        h[8] = UInt8((ts >> 24) & 0xFF); h[9] = UInt8((ts >> 16) & 0xFF)
-        h[10] = UInt8((ts >> 8) & 0xFF); h[11] = UInt8(ts & 0xFF)
-        h[12] = UInt8((seq >> 24) & 0xFF); h[13] = UInt8((seq >> 16) & 0xFF)
-        h[14] = UInt8((seq >> 8) & 0xFF); h[15] = UInt8(seq & 0xFF)
+        h[0] = 0x02
+        h[1] = 0x00
+        h[2] = 0x00; h[3] = 0x10
+        h[8] = 0; h[9] = 0; h[10] = 0; h[11] = 0
+        h[12] = UInt8((probeSeq >> 24) & 0xFF); h[13] = UInt8((probeSeq >> 16) & 0xFF)
+        h[14] = UInt8((probeSeq >> 8) & 0xFF); h[15] = UInt8(probeSeq & 0xFF)
         let mac = HMAC<SHA256>.authenticationCode(for: h, using: SymmetricKey(data: p.key))
         var d = h
         d.append(contentsOf: mac.prefix(16))
         c.send(content: d, completion: .contentProcessed { _ in })
-        XZLog("XZ-UDP PING 发出")
+        XZLog("XZ-UDP PING 发出 seq=\(probeSeq)")
+        waitPong()
+    }
+
+    private func waitPong() {
+        pongTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        t.schedule(deadline: .now() + 5)
+        t.setEventHandler { [weak self] in
+            guard let self = self, !self.closed else { return }
+            if self.probeSeq < 3 {
+                self.ping()
+            } else {
+                XZLog("XZ-UDP 连续 3 次 PING 无 PONG，判定 UDP 通道不通")
+                self.closed = true
+                self.conn?.cancel()
+                self.onClosed?("UDP 无响应")
+            }
+        }
+        t.resume()
+        pongTimer = t
     }
 
     // MARK: - 接收
@@ -117,7 +142,12 @@ final class UdpAudioLink {
         let h = d.prefix(16)
         let type = d[d.startIndex]
         if type == 0x03 {
-            XZLog("XZ-UDP PONG 收到，UDP 通道双向可达")
+            pongTimer?.cancel(); pongTimer = nil
+            if !pongOK {
+                pongOK = true
+                XZLog("XZ-UDP PONG 收到，UDP 通道双向可达")
+                onHealthy?()
+            }
             return
         }
         guard type == 0x01 else { return }

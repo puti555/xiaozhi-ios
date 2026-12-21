@@ -24,6 +24,8 @@ final class AudioIO {
     private var pending: [Int16] = []
     private let frameSamples = 960
     private var capturing = false
+    private var startingCapture = false
+    var onMicIssue: ((String) -> Void)?
 
     // 下行的播放格式（服务端可能给 16k 或 24k）
     private var playFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
@@ -90,36 +92,88 @@ final class AudioIO {
     // MARK: - 采集
 
     func startCapture() {
-        guard !capturing else { return }
+        guard !capturing, !startingCapture else { return }
+        startingCapture = true
         activateSession()
-        startEngineIfNeeded()
+        ensureMic { [weak self] ok in
+            guard let self = self else { return }
+            guard ok else {
+                self.startingCapture = false
+                XZLog("XZ-AUDIO 麦克风权限被拒绝")
+                self.onMicIssue?("麦克风没被允许：设置 → 小智 → 麦克风，打开后再点按钮")
+                return
+            }
+            self.startEngineIfNeeded()
+            self.waitForInputFormat(attempt: 0)
+        }
+    }
 
+    /// iOS 刚拿到麦克风权限 / 会话刚激活时，输入格式有一小段时间是 0Hz 0 声道，必须等它起来
+    private func waitForInputFormat(attempt: Int) {
+        guard startingCapture else { return }
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
-        guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
-            XZLog("XZ-AUDIO 输入格式不可用（模拟器无麦克风）")
+        if fmt.sampleRate > 0, fmt.channelCount > 0 {
+            beginTap(fmt: fmt)
             return
         }
+        if attempt >= 10 {
+            startingCapture = false
+            XZLog("XZ-AUDIO 输入格式始终不可用 sr=\(fmt.sampleRate) ch=\(fmt.channelCount)")
+            onMicIssue?("麦克风没起来：看看是不是被别的 App 占着，或杀掉 App 重开")
+            return
+        }
+        // 第 4 次还没好，把引擎整个重建一次（引擎在无输入设备时启动会把 0 声道格式缓存下来）
+        if attempt == 4 {
+            XZLog("XZ-AUDIO 重建音频引擎")
+            engine.stop()
+            engine.reset()
+            started = false
+            activateSession()
+            startEngineIfNeeded()
+        }
+        XZLog("XZ-AUDIO 等输入格式 \(attempt) sr=\(fmt.sampleRate) ch=\(fmt.channelCount)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.waitForInputFormat(attempt: attempt + 1)
+        }
+    }
+
+    private func beginTap(fmt: AVAudioFormat) {
+        guard startingCapture else { return }
+        let input = engine.inputNode
         inputFormat = fmt
         converter = AVAudioConverter(from: fmt, to: upFormat)
         pending.removeAll(keepingCapacity: true)
         hasVoice = false
         vadArmed = false
         lastVoiceAt = CFAbsoluteTimeGetCurrent()
-
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buffer, _ in
             self?.handleInput(buffer)
         }
         capturing = true
-        XZLog("XZ-AUDIO 开始采集 in=\(fmt.sampleRate)Hz ch=\(fmt.channelCount)")
+        startingCapture = false
+        XZLog("XZ-AUDIO 开始采集 in=\(fmt.sampleRate)Hz ch=\(fmt.channelCount) conv=\(converter != nil)")
     }
 
-    func stopCapture() {
-        guard capturing else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        capturing = false
-        pending.removeAll(keepingCapacity: true)
-        XZLog("XZ-AUDIO 停止采集")
+    func ensureMic(_ completion: @escaping (Bool) -> Void) {
+        if #available(iOS 17.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted: completion(true)
+            case .denied: completion(false)
+            default:
+                AVAudioApplication.requestRecordPermission { ok in
+                    DispatchQueue.main.async { completion(ok) }
+                }
+            }
+        } else {
+            let s = AVAudioSession.sharedInstance()
+            switch s.recordPermission {
+            case .granted: completion(true)
+            case .denied: completion(false)
+            default:
+                s.requestRecordPermission { ok in DispatchQueue.main.async { completion(ok) } }
+            }
+        }
     }
 
     var isCapturing: Bool { capturing }

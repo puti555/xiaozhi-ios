@@ -117,6 +117,13 @@ final class XiaoZhi: ObservableObject {
         audio.onSpeechEnd = { [weak self] in
             Task { @MainActor in self?.handleSpeechEnd() }
         }
+        audio.onMicIssue = { [weak self] msg in
+            Task { @MainActor in
+                self?.statusText = msg
+                self?.lastError = msg
+                self?.isCapturing = false
+            }
+        }
         audio.onLevel = { [weak self] v in
             Task { @MainActor in self?.level = v }
         }
@@ -130,6 +137,7 @@ final class XiaoZhi: ObservableObject {
         started = true
         stoppedByUser = false
         audio.activateSession()
+        audio.ensureMic { _ in }        // 启动就把麦克风权限问掉，别等按按钮时才弹
         Task { await ota() }
     }
 
@@ -190,8 +198,13 @@ final class XiaoZhi: ObservableObject {
         (useTenclass ? Self.tenclassWS : wsAddr).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var otaInFlight = false
+
     func ota() async {
         guard !stoppedByUser else { return }
+        if otaInFlight { return }
+        otaInFlight = true
+        defer { otaInFlight = false }
         connecting = true
         if deviceCode.isEmpty { statusText = "连接服务器…" }
 
@@ -442,6 +455,21 @@ final class XiaoZhi: ObservableObject {
                 guard let self = self else { return }
                 self.udpUp = false
                 XZLog("XZ-UDP 关闭 \(why)")
+                if why.contains("无响应") {
+                    self.statusText = "音频通道不通（UDP 被挡）—— 换 Wi-Fi 再试"
+                    self.lastError = "UDP 8800 段无响应，多为运营商 4G 挡 UDP"
+                    self.connected = false
+                    self.teardownSocket()
+                    if !self.stoppedByUser { self.scheduleRetry(6) }
+                }
+            }
+        }
+        link.onHealthy = { [weak self] in
+            Task { @MainActor in
+                guard let self = self else { return }
+                XZLog("XZ-通道 UDP 探测通过，可以说话了")
+                self.statusText = "按按钮开始说话"
+                self.lastError = ""
             }
         }
         link.start()
