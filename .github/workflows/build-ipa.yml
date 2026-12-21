@@ -45,7 +45,7 @@ jobs:
           set -o pipefail
           xcodebuild -project XiaoZhi.xcodeproj -scheme XiaoZhi \
             -configuration Debug -sdk iphonesimulator \
-            -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build | tail -30
+            -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { grep -E "error:" -A2 build.log | head -40; exit 1; }
 
       - name: 模拟器启动自检 + 截图
         run: |
