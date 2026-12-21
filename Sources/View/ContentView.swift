@@ -36,6 +36,16 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
+                if xz.isCapturing || xz.selfTesting {
+                    HStack(spacing: 6) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("上行 \(xz.upFrames) 帧 · 下行 \(xz.downFrames) 帧")
+                            .font(.system(size: 11, design: .monospaced))
+                    }
+                    .foregroundColor(.white.opacity(0.5))
+                    .padding(.top, 2)
+                }
                 Spacer()
             }
 

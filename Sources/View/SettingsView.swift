@@ -105,6 +105,10 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button("语音自检（不用麦克风，验证整条音频链）") {
+                        xz.selfTest()
+                        dismiss()
+                    }
                     Button("连接 / 重连") { xz.restart() }
                     Button("断开") {
                         xz.stop()

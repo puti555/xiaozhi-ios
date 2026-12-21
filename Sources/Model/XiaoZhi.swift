@@ -89,6 +89,11 @@ final class XiaoZhi: ObservableObject {
         didSet { d.set(transportMode, forKey: "xz.transport") }
     }
     @Published var transportLabel = ""
+    /// 上行/下行音频帧计数：界面直接显示，用户一眼能看出"到底有没有在发/收"
+    @Published var upFrames = 0
+    @Published var downFrames = 0
+    @Published var selfTesting = false
+    @Published var micNote = ""
 
     init() {
         let ud = UserDefaults.standard
@@ -448,7 +453,11 @@ final class XiaoZhi: ObservableObject {
         udp = link
         udpUp = true
         link.onAudio = { [weak self] payload, _ in
-            Task { @MainActor in self?.handleAudio(payload) }
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.downFrames += 1
+                self.handleAudio(payload)
+            }
         }
         link.onClosed = { [weak self] why in
             Task { @MainActor in
@@ -619,6 +628,7 @@ final class XiaoZhi: ObservableObject {
         guard connected else { return }
         if let u = udp {
             u.send(opus: data, timestamp: UInt32(ProcessInfo.processInfo.systemUptime * 1000))
+            upFrames += 1
             return
         }
         ws?.send(.data(data)) { _ in }
@@ -710,6 +720,77 @@ final class XiaoZhi: ObservableObject {
         }
     }
 
+    // MARK: - 自检（不依赖麦克风）
+
+    /// 直接往 UDP 上行灌一段正弦测试音，看服务端是否回语音。
+    /// 这条路一旦通，就证明"连接 + 音频上行 + 下行播放"整条链是好的，剩下的问题只可能在麦克风采集。
+    func selfTest() {
+        guard connected, udp != nil else {
+            statusText = "还没连上，等左上角变绿点再自检"
+            return
+        }
+        guard !selfTesting else { return }
+        selfTesting = true
+        upFrames = 0
+        downFrames = 0
+        assistantText = ""
+        userText = ""
+        audio.stopPlayback()
+        statusText = "自检中：发测试音（不用麦克风）…"
+        sendJSON(["type": "listen", "state": "start", "mode": "manual"])
+
+        var frames: [Data] = []
+        var phase = 0.0
+        let step = 2.0 * Double.pi * 440.0 / 16000.0
+        for _ in 0..<25 {
+            var s = [Int16](repeating: 0, count: 960)
+            for i in 0..<960 {
+                s[i] = Int16(sin(phase) * 9000)
+                phase += step
+            }
+            let pcm = s.withUnsafeBytes { Data($0) }
+            if let op = codec?.encode(pcm: pcm) { frames.append(op) }
+        }
+        XZLog("XZ-TEST 自检开始 帧=\(frames.count)")
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            for f in frames {
+                self.sendBinary(f)
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
+            self.sendJSON(["type": "listen", "state": "stop"])
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            let up = self.upFrames, down = self.downFrames, stt = self.userText
+            XZLog("XZ-TEST 自检结束 up=\(up) down=\(down) stt=\(stt)")
+            await MainActor.run {
+                self.selfTesting = false
+                if down == 0 && stt.isEmpty {
+                    self.statusText = "自检：上行发了 \(up) 帧，服务端没回声音"
+                } else {
+                    self.statusText = "自检通过：上行 \(up) 帧 / 下行 \(down) 帧"
+                }
+            }
+        }
+    }
+
+    /// 开始采集后 2.5 秒还一帧都没上来，就直接在界面上说清楚，别让人对着"请说话…"干等
+    private func startMicWatchdog() {
+        let base = upFrames
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self = self else { return }
+            await MainActor.run {
+                guard self.isCapturing else { return }
+                if self.upFrames - base < 5 {
+                    let perm = self.audio.micPermissionText
+                    self.statusText = "麦克风没采到声音（\(perm)）"
+                    XZLog("XZ-MIC 2.5s 无上行帧 权限=\(perm)")
+                }
+            }
+        }
+    }
+
     // MARK: - 聆听
 
     private func beginListening() {
@@ -722,6 +803,7 @@ final class XiaoZhi: ObservableObject {
         statusText = "请说话…"
         sendJSON(["type": "listen", "state": "start", "mode": realTimeMode ? "realtime" : "manual"])
         audio.startCapture()
+        startMicWatchdog()
     }
 
     private func endListening(sendStop: Bool) {

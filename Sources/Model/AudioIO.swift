@@ -155,6 +155,22 @@ final class AudioIO {
         XZLog("XZ-AUDIO 开始采集 in=\(fmt.sampleRate)Hz ch=\(fmt.channelCount) conv=\(converter != nil)")
     }
 
+    var micPermissionText: String {
+        if #available(iOS 17.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted: return "权限已允许"
+            case .denied: return "权限被拒绝"
+            default: return "权限未决定"
+            }
+        } else {
+            switch AVAudioSession.sharedInstance().recordPermission {
+            case .granted: return "权限已允许"
+            case .denied: return "权限被拒绝"
+            default: return "权限未决定"
+            }
+        }
+    }
+
     func ensureMic(_ completion: @escaping (Bool) -> Void) {
         if #available(iOS 17.0, *) {
             switch AVAudioApplication.shared.recordPermission {
