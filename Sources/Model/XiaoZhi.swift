@@ -93,6 +93,8 @@ final class XiaoZhi: ObservableObject {
     @Published var upFrames = 0
     @Published var downFrames = 0
     @Published var selfTesting = false
+    /// 启动参数 -XZSelfTest：CI 用它在无麦克风环境里自动跑一遍整条音频链
+    private var autoSelfTestPending = ProcessInfo.processInfo.arguments.contains("-XZSelfTest")
     @Published var micNote = ""
 
     init() {
@@ -479,6 +481,12 @@ final class XiaoZhi: ObservableObject {
                 XZLog("XZ-通道 UDP 探测通过，可以说话了")
                 self.statusText = "按按钮开始说话"
                 self.lastError = ""
+                if self.autoSelfTestPending {
+                    self.autoSelfTestPending = false
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    XZLog("XZ-TEST 由启动参数触发自动自检")
+                    self.selfTest()
+                }
             }
         }
         link.start()

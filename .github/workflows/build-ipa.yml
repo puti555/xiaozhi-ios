@@ -66,17 +66,16 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
-          (xcrun simctl launch --console-pty "$UDID" com.huihongcloud.xiaozhi2 > run.log 2>&1 &) || true
-          sleep 3
-          xcrun simctl launch "$UDID" com.huihongcloud.xiaozhi2 2>&1 | head -5 || true
-          sleep 18
-          xcrun simctl io "$UDID" screenshot sim-18s.png || true
-          sleep 12
-          xcrun simctl io "$UDID" screenshot sim-30s.png || true
-          sleep 12
-          xcrun simctl io "$UDID" screenshot sim-42s.png || true
+          (xcrun simctl launch --console-pty "$UDID" com.huihongcloud.xiaozhi2 -XZSelfTest 1 > run.log 2>&1 &) || true
+          sleep 25
+          xcrun simctl io "$UDID" screenshot sim-25s.png || true
+          sleep 25
+          xcrun simctl io "$UDID" screenshot sim-50s.png || true
+          sleep 25
+          xcrun simctl io "$UDID" screenshot sim-75s.png || true
           echo "---- 运行输出 ----"; tail -60 run.log || true
-          cp sim-42s.png sim-home.png 2>/dev/null || true
+          echo "---- 自检结果 ----"; grep -E "XZ-TEST|XZ-UDP PONG|XZ-通道 UDP" run.log || echo "（日志里没有自检记录）"
+          cp sim-75s.png sim-home.png 2>/dev/null || true
           ls -l sim-*.png || true
           if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q xiaozhi2; then
             echo "✅ 首屏起来了，没有闪退"
