@@ -66,22 +66,34 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b || true
           xcrun simctl install "$UDID" "$APP"
-          (xcrun simctl launch --console-pty "$UDID" com.huihongcloud.xiaozhi2 -XZSelfTest 1 > run.log 2>&1 &) || true
+          # 用环境变量把"自动自检"开关传进去（不用命令行参数，避免 simctl 吞参数）
+          ( xcrun simctl spawn "$UDID" log stream --style compact \
+              --predicate 'process == "XiaoZhi"' > run.log 2>&1 & ) || true
+          sleep 2
+          SIMCTL_CHILD_XZ_SELFTEST=1 xcrun simctl launch --terminate-running-process \
+              "$UDID" com.huihongcloud.xiaozhi2 > launch.log 2>&1 || true
+          echo "---- launch ----"; cat launch.log || true
           sleep 25
           xcrun simctl io "$UDID" screenshot sim-25s.png || true
           sleep 25
           xcrun simctl io "$UDID" screenshot sim-50s.png || true
           sleep 25
           xcrun simctl io "$UDID" screenshot sim-75s.png || true
-          echo "---- 运行输出 ----"; tail -60 run.log || true
+          echo "---- 运行输出 ----"; tail -80 run.log || true
           echo "---- 自检结果 ----"; grep -E "XZ-TEST|XZ-UDP PONG|XZ-通道 UDP" run.log || echo "（日志里没有自检记录）"
+          DATA=$(xcrun simctl get_app_container "$UDID" com.huihongcloud.xiaozhi2 data 2>/dev/null || true)
+          if [ -n "$DATA" ] && [ -f "$DATA/Documents/xiaozhi.log" ]; then
+            echo "---- App 内日志 ----"; tail -120 "$DATA/Documents/xiaozhi.log" || true
+            cp "$DATA/Documents/xiaozhi.log" app-xiaozhi.log || true
+          fi
           cp sim-75s.png sim-home.png 2>/dev/null || true
           ls -l sim-*.png || true
           if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q xiaozhi2; then
             echo "✅ 首屏起来了，没有闪退"
           else
             echo "❌ 启动即退出，下面是运行输出与崩溃报告"
-            echo "--- run.log ---"; tail -80 run.log || true
+            echo "--- launch.log ---"; cat launch.log || true
+            echo "--- run.log ---"; tail -120 run.log || true
             for f in ~/Library/Logs/DiagnosticReports/*.ips; do
               [ -f "$f" ] && { echo "=== $f ==="; head -c 3000 "$f"; echo; }
             done
@@ -109,4 +121,6 @@ jobs:
           path: |
             sim-*.png
             run.log
+            launch.log
+            app-xiaozhi.log
           if-no-files-found: ignore

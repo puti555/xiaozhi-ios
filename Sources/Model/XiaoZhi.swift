@@ -94,7 +94,9 @@ final class XiaoZhi: ObservableObject {
     @Published var downFrames = 0
     @Published var selfTesting = false
     /// 启动参数 -XZSelfTest：CI 用它在无麦克风环境里自动跑一遍整条音频链
-    private var autoSelfTestPending = ProcessInfo.processInfo.arguments.contains("-XZSelfTest")
+    private var autoSelfTestPending =
+        ProcessInfo.processInfo.arguments.contains("-XZSelfTest")
+        || ProcessInfo.processInfo.environment["XZ_SELFTEST"] == "1"
     @Published var micNote = ""
 
     init() {
