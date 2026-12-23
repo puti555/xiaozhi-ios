@@ -126,6 +126,8 @@ final class WebCoordinator: NSObject, WKNavigationDelegate {
 
 struct Live2DWebView: UIViewRepresentable {
     @ObservedObject var xz: XiaoZhi
+    /// 主题底色：WebView 自身底色调成同色，浅色主题才不会有黑边
+    var backdrop: Color = .black
 
     func makeCoordinator() -> WebCoordinator { WebCoordinator() }
 
@@ -146,8 +148,8 @@ struct Live2DWebView: UIViewRepresentable {
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.navigationDelegate = context.coordinator
         wv.isOpaque = false
-        wv.backgroundColor = .black
-        wv.scrollView.backgroundColor = .black
+        wv.backgroundColor = UIColor(backdrop)
+        wv.scrollView.backgroundColor = UIColor(backdrop)
         wv.scrollView.isScrollEnabled = false
         wv.scrollView.bounces = false
         wv.allowsLinkPreview = false
@@ -160,5 +162,11 @@ struct Live2DWebView: UIViewRepresentable {
         return wv
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        let bg = UIColor(backdrop)
+        if uiView.backgroundColor != bg {
+            uiView.backgroundColor = bg
+            uiView.scrollView.backgroundColor = bg
+        }
+    }
 }

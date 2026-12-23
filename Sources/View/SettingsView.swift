@@ -5,10 +5,34 @@ struct SettingsView: View {
     @EnvironmentObject var xz: XiaoZhi
     @Environment(\.dismiss) private var dismiss
     @State private var showResetMac = false
+    @AppStorage(ThemeStore.key) private var themeRaw = XzTheme.deep.rawValue
+    @AppStorage("xzSupportURL") private var supportURL = ""
+    @AppStorage("xzSupportTitle") private var supportTitle = "支持我"
+    @AppStorage("xzTipURL") private var tipURL = ""
+    private var theme: XzTheme { XzTheme.from(themeRaw) }
 
     var body: some View {
         NavigationView {
             Form {
+                Section {
+                    HStack(spacing: 12) {
+                        ForEach(XzTheme.allCases) { t in
+                            Button {
+                                themeRaw = t.rawValue
+                            } label: {
+                                ThemeSwatch(theme: t, selected: themeRaw == t.rawValue)
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("外观")
+                } footer: {
+                    Text("只换配色与背景，形象固定为 Live2D 雫（Hiyori）。「深空」与原包一致。")
+                }
+
                 Section {
                     Toggle("连接虾哥服", isOn: $xz.useTenclass)
                     Text("启用虾哥服后下面设置无效")
@@ -123,13 +147,54 @@ struct SettingsView: View {
                     Button("发送文字（快捷指令）") {
                         openURL("shortcuts://run-shortcut?name=%E5%B0%8F%E6%99%BA&input=text&text=")
                     }
-                    Button("支持我") {
-                        openURL("https://huihongcloud.com/xiaozhi/support_me.html")
-                    }
                 } header: {
                     Text("拓展")
                 } footer: {
                     Text("先在「快捷指令」里建一个名为「小智」的快捷指令，即可把任意文字发给它。")
+                }
+
+                Section {
+                    HStack {
+                        Text("入口名称")
+                        Spacer()
+                        TextField("支持我", text: $supportTitle)
+                            .multilineTextAlignment(.trailing)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                    }
+                    HStack {
+                        Text("支持页")
+                        Spacer()
+                        TextField("https://", text: $supportURL)
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.URL)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                    }
+                    HStack {
+                        Text("收款码链接")
+                        Spacer()
+                        TextField("支付宝 / 微信收款链接", text: $tipURL)
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.URL)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                    }
+                    if !supportURL.isEmpty {
+                        Button("打开\(supportTitle.isEmpty ? "支持我" : supportTitle)") { openURL(supportURL) }
+                    }
+                    if !tipURL.isEmpty {
+                        Button("打开收款码") { openURL(tipURL) }
+                    }
+                    if supportURL.isEmpty && tipURL.isEmpty {
+                        Text("留空则首屏不显示打赏入口。填入你自己的页面与收款链接后，打赏直接进你的账户——原包里的两个地址指向原作者，已移除。")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("打赏")
+                } footer: {
+                    Text("填一次即保存，换链接不用重新打包。")
                 }
 
                 Section {
@@ -146,6 +211,7 @@ struct SettingsView: View {
                     Text("关于")
                 }
             }
+            .preferredColorScheme(theme.scheme)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
