@@ -4,6 +4,11 @@ on:
   push:
     branches: [v2, main]
   workflow_dispatch:
+    inputs:
+      selftest:
+        description: "跑模拟器自检 + 截图（慢，约多 6 分钟）"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -41,6 +46,7 @@ jobs:
         run: xcodegen generate
 
       - name: 模拟器编译
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.selftest }}
         run: |
           set -o pipefail
           xcodebuild -project XiaoZhi.xcodeproj -scheme XiaoZhi \
@@ -48,6 +54,7 @@ jobs:
             -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { grep -E "error:" -A2 build.log | head -40; exit 1; }
 
       - name: 模拟器启动自检 + 截图
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.selftest }}
         run: |
           set -euo pipefail
           APP=$(find build-sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
