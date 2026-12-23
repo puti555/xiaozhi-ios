@@ -27,11 +27,10 @@ final class AudioIO {
     private var startingCapture = false
     var onMicIssue: ((String) -> Void)?
 
-    // 下行的播放格式（服务端可能给 16k 或 24k）
-    private var playFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
-                                           sampleRate: 16000,
-                                           channels: 1,
-                                           interleaved: true)!
+    // 下行的播放格式：必须 float32 非交错。
+    // 用 Int16、或让引擎去取 mixer 当时的输出格式（未激活会话时是 0 Hz），
+    // AVAudioEngine.connect 会抛 ObjC 异常（com.apple.coreaudio.avfaudio）直接把 App 打死。
+    private var playFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
 
     // 断句
     private var hasVoice = false
@@ -73,6 +72,7 @@ final class AudioIO {
 
     private func startEngineIfNeeded() {
         guard !started else { return }
+        activateSession()
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playFormat)
         player.volume = volume
@@ -83,7 +83,7 @@ final class AudioIO {
         do {
             try engine.start()
             started = true
-            XZLog("XZ-AUDIO 引擎已启动")
+            XZLog("XZ-AUDIO 引擎已启动 播放=\(Int(playFormat.sampleRate))Hz/float32")
         } catch {
             XZLog("XZ-AUDIO 引擎启动失败: \(error.localizedDescription)")
         }
@@ -267,12 +267,11 @@ final class AudioIO {
         ensurePlayFormat(sampleRate)
         let frames = AVAudioFrameCount(pcm.count / 2)
         guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: frames),
-              let dst = buf.int16ChannelData?[0] else { return }
+              let dst = buf.floatChannelData?[0] else { return }
         buf.frameLength = frames
         pcm.withUnsafeBytes { raw in
-            if let base = raw.baseAddress {
-                memcpy(dst, base, pcm.count)
-            }
+            guard let base = raw.bindMemory(to: Int16.self).baseAddress else { return }
+            for i in 0..<Int(frames) { dst[i] = Float(base[i]) / 32768.0 }
         }
         player.scheduleBuffer(buf, completionHandler: nil)
         if !player.isPlaying { player.play() }
@@ -281,8 +280,7 @@ final class AudioIO {
     private func ensurePlayFormat(_ rate: Double) {
         let target = max(8000.0, min(48000.0, rate))
         if abs(playFormat.sampleRate - target) < 1 { return }
-        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatInt16,
-                                      sampleRate: target, channels: 1, interleaved: true) else { return }
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: target, channels: 1) else { return }
         playFormat = fmt
         guard started else { return }
         player.stop()
